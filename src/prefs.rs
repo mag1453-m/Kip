@@ -81,6 +81,7 @@ pub fn extra() -> String {
     out.push_str(&format!("\nmonitor={}", display::saved()));
     out.push_str(&format!("\ncs2={}", profiles::CS_MODE.load(Relaxed)));
     out.push_str(&shortcuts::save());
+    out.push_str(concat!("\nversion=", env!("CARGO_PKG_VERSION")));
     out
 }
 pub fn mini() -> bool {

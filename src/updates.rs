@@ -143,7 +143,7 @@ fn verify(message: &[u8], signature: &[u8]) -> bool {
         ok
     }
 }
-fn version(v: &str) -> Option<[u32; 3]> {
+pub fn version(v: &str) -> Option<[u32; 3]> {
     let mut parts = v.split('.');
     let mut nums = [0; 3];
     for n in &mut nums {
@@ -296,6 +296,7 @@ pub fn before_start() -> bool {
         return false;
     }
     let _ = fs::remove_file(&helper);
+    let _ = fs::remove_file(exe.with_extension("old"));
     if path().is_file() {
         if pending().is_none() {
             let _ = fs::remove_file(path());

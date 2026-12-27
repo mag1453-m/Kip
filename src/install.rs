@@ -260,6 +260,51 @@ pub fn replace_file(dst: &Path, bytes: &[u8], retries: u32) -> io::Result<()> {
 pub fn replace_binary(source: &Path, exe: &Path) -> io::Result<()> {
     replace_file(exe, &fs::read(source)?, 0)
 }
+// A "--watch" process keeps Kip.exe locked but has no tray icon to exit from.
+// Windows allows renaming a running image, so move it aside first.
+fn replace_waiting(source: &Path, exe: &Path) -> io::Result<()> {
+    match replace_binary(source, exe) {
+        Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => {
+            let old = exe.with_extension("old");
+            let _ = fs::remove_file(&old);
+            fs::rename(exe, &old)?;
+            replace_binary(source, exe).inspect_err(|_| {
+                let _ = fs::rename(&old, exe);
+            })
+        }
+        other => other,
+    }
+}
+fn replace_installed(source: &Path, exe: &Path) -> io::Result<()> {
+    // With the player open the new build would only bring the old one forward.
+    if unsafe { FindWindowW(wide("KipSpotifyControlWindow").as_ptr(), nil()) }.is_null() {
+        replace_waiting(source, exe)
+    } else {
+        replace_binary(source, exe)
+    }
+}
+#[test]
+fn replaces_a_running_binary() {
+    let dir = std::env::temp_dir().join(format!("Kip-running-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("Kip.exe");
+    let source = dir.join("incoming");
+    let ping = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/ping.exe");
+    fs::copy(ping, &exe).unwrap();
+    fs::write(&source, b"new").unwrap();
+    let mut child = Command::new(&exe)
+        .args(["-n", "30", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let result = replace_waiting(&source, &exe);
+    let found = fs::read(&exe).unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    result.unwrap();
+    assert_eq!(found, b"new");
+}
 #[test]
 fn replace_only_binary() {
     let dir = std::env::temp_dir().join(format!("Kip-replace-{}", std::process::id()));
@@ -278,6 +323,22 @@ fn replace_only_binary() {
     }
     fs::remove_dir(dir).unwrap();
 }
+// The installed build records its version so an older download never offers to replace it.
+fn newer_installed(ini: &str, current: &str) -> bool {
+    ini.lines()
+        .find_map(|l| l.strip_prefix("version="))
+        .and_then(updates::version)
+        .is_some_and(|v| Some(v) > updates::version(current))
+}
+#[test]
+fn older_copy_does_not_replace_newer_install() {
+    assert!(newer_installed("280\ntrue\ntrue\nversion=0.15.0", "0.14.0"));
+    assert!(newer_installed("version=0.14.10", "0.14.9"));
+    assert!(!newer_installed("version=0.14.0", "0.14.0"));
+    assert!(!newer_installed("version=0.13.0", "0.14.0"));
+    assert!(!newer_installed("280\ntrue\ntrue", "0.14.0"));
+    assert!(!newer_installed("version=abc", "0.14.0"));
+}
 pub unsafe fn ready() -> bool {
     let exe = target();
     let Ok(me) = std::env::current_exe() else {
@@ -287,7 +348,10 @@ pub unsafe fn ready() -> bool {
     if let Ok(s) = fs::read_to_string(config()) {
         if exe.is_file() && me != exe {
             load(&s);
-            if arg.is_empty() && fs::read(&me).ok() != fs::read(&exe).ok() {
+            if arg.is_empty()
+                && !newer_installed(&s, env!("CARGO_PKG_VERSION"))
+                && fs::read(&me).ok() != fs::read(&exe).ok()
+            {
                 let title = wide(concat!("Kip ", env!("CARGO_PKG_VERSION")));
                 let question = wide(pick(
                     "Replace the installed Kip with this version? Your settings will be preserved.",
@@ -300,7 +364,7 @@ pub unsafe fn ready() -> bool {
                     MB_YESNOCANCEL | MB_ICONQUESTION,
                 ) {
                     IDYES => loop {
-                        match replace_binary(&me, &exe) {
+                        match replace_installed(&me, &exe) {
                             Ok(()) => break,
                             Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => {
                                 let msg=wide(pick("Exit Kip from the system tray, then choose Retry.","Saatin yanındaki Kip simgesine sağ tıklayıp Çıkış’ı seç. Ardından Yeniden Dene’ye bas."));

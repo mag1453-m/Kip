@@ -117,10 +117,8 @@ pub fn get(title: &str, lead: &str) -> String {
             let mut ui: Option<IUIAutomation> = None;
             let mut pending = None;
             'next: while let Some((t, a)) = pending.take().or_else(|| rx.recv().ok()) {
-                for wait in [0, 350, 950, 2400, 5000]
-                    .into_iter()
-                    .chain(std::iter::repeat(10000))
-                {
+                // Most tracks have one artist. Stop walking Spotify's UI tree after a while.
+                for wait in [0, 350, 950, 2400, 5000, 10000, 10000] {
                     if wait > 0 {
                         if let Ok(track) = rx.recv_timeout(Duration::from_millis(wait)) {
                             pending = Some(track);

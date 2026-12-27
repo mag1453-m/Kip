@@ -271,7 +271,7 @@ pub unsafe fn edit(h: HWND, id: i32) {
         .map(|p| (&p.path, p.size, p.alpha, p.anchor))
         .collect();
     if let Ok(data) = serde_json::to_string_pretty(&rows) {
-        let _ = std::fs::write(file(), data);
+        let _ = install::replace_file(&file(), data.as_bytes(), 2);
     }
 }
 pub fn info() -> Option<[String; 5]> {

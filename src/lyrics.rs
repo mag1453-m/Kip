@@ -39,6 +39,7 @@ struct Page {
     rows: Vec<(Vec<u16>, i32, i32)>,
     layout: (i32, i32),
     offset: Option<Motion>,
+    asked: i64,
 }
 static PAGE: Mutex<Page> = Mutex::new(Page {
     island_ms: None,
@@ -49,6 +50,7 @@ static PAGE: Mutex<Page> = Mutex::new(Page {
     rows: Vec::new(),
     layout: (0, 0),
     offset: None,
+    asked: 0,
 });
 pub fn width() -> i32 {
     OFFSET.load(Relaxed)
@@ -77,6 +79,61 @@ fn escape(s: &str) -> String {
         })
         .collect()
 }
+// "Song (feat. X) - 2011 Remaster" is usually listed as "Song".
+fn simplify(title: &str) -> &str {
+    let end = [" - ", " (", " ["]
+        .iter()
+        .filter_map(|s| title.find(s))
+        .min()
+        .unwrap_or(title.len());
+    let short = title[..end].trim();
+    if short.is_empty() {
+        title
+    } else {
+        short
+    }
+}
+#[test]
+fn search_title_drops_release_details() {
+    assert_eq!(simplify("Heroes - 2017 Remaster"), "Heroes");
+    assert_eq!(simplify("Umbrella (feat. JAY-Z)"), "Umbrella");
+    assert_eq!(simplify("Song [Live] - Radio Edit"), "Song");
+    assert_eq!(simplify("Anti-Hero"), "Anti-Hero");
+    assert_eq!(
+        simplify("(I Can't Get No) Satisfaction"),
+        "(I Can't Get No) Satisfaction"
+    );
+    assert_eq!(simplify("Plain"), "Plain");
+}
+// The duration of a new track can arrive after its title, so a search made with
+// the previous length may reject every match.
+fn stale(status: &ResultState, asked: i64, now: i64) -> bool {
+    matches!(status, ResultState::Missing) && now > 0 && (now - asked).abs() > 2
+}
+fn find(title: &str, artist: &str, dur: i64) -> Result<Lines, ()> {
+    let lines = parse(&request(title, artist)?, title, dur)?;
+    let short = simplify(title);
+    let lead = artist.split([',', ';']).next().unwrap_or(artist).trim();
+    if !lines.is_empty() || dur <= 0 || lead.is_empty() || (short == title && lead == artist) {
+        return Ok(lines);
+    }
+    parse(&request(short, lead)?, short, dur)
+}
+pub fn retry() {
+    let mut p = PAGE.lock().unwrap();
+    if matches!(p.status, ResultState::Error) {
+        p.status = ResultState::Idle;
+    }
+}
+#[test]
+fn late_duration_repeats_a_missed_search() {
+    assert!(stale(&ResultState::Missing, 240, 180));
+    assert!(stale(&ResultState::Missing, 0, 180));
+    assert!(!stale(&ResultState::Missing, 180, 181));
+    assert!(!stale(&ResultState::Missing, 180, 0));
+    assert!(!stale(&ResultState::Loading, 240, 180));
+    assert!(!stale(&ResultState::Found(vec![]), 240, 180));
+}
 fn request(title: &str, artist: &str) -> Result<Vec<u8>, ()> {
     let path = format!(
         "/api/search?track_name={}&artist_name={}",
@@ -85,7 +142,12 @@ fn request(title: &str, artist: &str) -> Result<Vec<u8>, ()> {
     );
     unsafe {
         let s = Handle(WinHttpOpen(
-            wide("Kip/0.6 (Windows desktop player)").as_ptr(),
+            wide(concat!(
+                "Kip/",
+                env!("CARGO_PKG_VERSION"),
+                " (https://github.com/mag1453-m/Kip)"
+            ))
+            .as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             nil(),
             nil(),
@@ -210,6 +272,9 @@ pub fn check(h: HWND) {
             ..Default::default()
         };
     }
+    if stale(&page.status, page.asked, dur) {
+        page.status = ResultState::Idle;
+    }
     if !(OPEN.load(Relaxed) || island::lyrics_visible())
         || !unsafe { IsWindowVisible(h) != 0 }
         || !matches!(page.status, ResultState::Idle)
@@ -224,9 +289,10 @@ pub fn check(h: HWND) {
     }
     let (title, artist) = (title.to_string(), artist.to_string());
     page.status = ResultState::Loading;
+    page.asked = dur;
     let hwnd = h as usize;
     std::thread::spawn(move || {
-        let result = request(&title, &artist).and_then(|body| parse(&body, &title, dur));
+        let result = find(&title, &artist, dur);
         let mut p = PAGE.lock().unwrap();
         if p.key != key {
             return;
@@ -250,10 +316,7 @@ pub unsafe fn toggle(h: HWND) {
     }
     let was = OPEN.fetch_xor(true, Relaxed);
     if !was {
-        let mut p = PAGE.lock().unwrap();
-        if matches!(p.status, ResultState::Error) {
-            p.status = ResultState::Idle;
-        }
+        retry();
     }
     begin_panel(h);
     check(h);
@@ -556,12 +619,7 @@ pub unsafe fn panel_click(h: HWND, l: isize) {
     if y >= SIZE.load(Relaxed) - 24 {
         resume();
     }
-    {
-        let mut p = PAGE.lock().unwrap();
-        if matches!(p.status, ResultState::Error) {
-            p.status = ResultState::Idle;
-        }
-    }
+    retry();
     check(h);
     InvalidateRect(h, nil(), 0);
 }
@@ -599,6 +657,13 @@ mod tests {
     fn network() {
         let r = request("Imagine", "John Lennon").unwrap();
         assert!(!parse(&r, "Imagine", 183).unwrap().is_empty());
+        assert!(!find(
+            "Imagine - Kip Test Remaster 2099",
+            "John Lennon, Nobody",
+            183
+        )
+        .unwrap()
+        .is_empty());
     }
 }
 #[cfg(test)]

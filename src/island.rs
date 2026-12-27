@@ -10,7 +10,9 @@ pub unsafe fn lyrics_toggle(h: HWND) {
     if !ALLOW_LYRICS.load(Relaxed) {
         return;
     }
-    PIN.fetch_xor(true, Relaxed);
+    if !PIN.fetch_xor(true, Relaxed) {
+        lyrics::retry();
+    }
     lyrics::check(h);
     heartbeat(h);
     InvalidateRect(h, nil(), 0);

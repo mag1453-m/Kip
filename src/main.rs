@@ -116,6 +116,8 @@ struct Media {
     time_ms: i64,
     stamp: Option<std::time::Instant>,
     dur: i64,
+    since: Option<std::time::Instant>,
+    covers: usize,
 }
 static MEDIA: Mutex<Media> = Mutex::new(Media {
     key: String::new(),
@@ -125,11 +127,60 @@ static MEDIA: Mutex<Media> = Mutex::new(Media {
     time_ms: 0,
     stamp: None,
     dur: 0,
+    since: None,
+    covers: 0,
 });
 impl Media {
     fn playhead_ms(&self) -> i64 {
-        (self.time_ms + self.stamp.map_or(0, |s| s.elapsed().as_millis() as i64)).max(0)
+        let ms = (self.time_ms + self.stamp.map_or(0, |s| s.elapsed().as_millis() as i64)).max(0);
+        if self.dur > 0 {
+            ms.min(self.dur * 1000 + 999)
+        } else {
+            ms
+        }
     }
+}
+// Spotify can publish the new title before its thumbnail. Look again shortly after a
+// track change, and a little longer while there is no cover at all.
+fn cover_due(age_ms: u128, tries: usize, empty: bool) -> bool {
+    const AT: [u128; 5] = [700, 2000, 5000, 10_000, 20_000];
+    tries < if empty { 5 } else { 3 } && age_ms >= AT[tries]
+}
+#[test]
+fn late_cover_is_fetched_again() {
+    assert!(!cover_due(100, 0, true));
+    assert!(cover_due(800, 0, true));
+    assert!(cover_due(800, 0, false));
+    assert!(!cover_due(800, 1, false));
+    assert!(cover_due(2100, 1, false));
+    assert!(!cover_due(60_000, 3, false));
+    assert!(cover_due(60_000, 3, true));
+    assert!(!cover_due(60_000, 5, true));
+}
+// Some players never set LastUpdatedTime. Zero means unknown, not the year 1601.
+fn since_update(updated: i64, now_ms: i64) -> i64 {
+    if updated <= 0 {
+        return 0;
+    }
+    (now_ms - updated / 10000).max(0)
+}
+#[test]
+fn playhead_stays_inside_the_track() {
+    let now = 13_400_000_000_000;
+    assert_eq!(since_update((now - 1500) * 10000, now), 1500);
+    assert_eq!(since_update((now + 50) * 10000, now), 0);
+    assert_eq!(since_update(0, now), 0);
+    let m = Media {
+        time_ms: 500_000,
+        dur: 180,
+        ..Default::default()
+    };
+    assert_eq!(m.playhead_ms(), 180_999);
+    let unknown = Media {
+        time_ms: 500_000,
+        ..Default::default()
+    };
+    assert_eq!(unknown.playhead_ms(), 500_000);
 }
 fn cover(
     p: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
@@ -218,12 +269,17 @@ fn read(m: &Manager) -> windows::core::Result<State> {
                 }
             }
         }
-        let art = if changed {
+        let due = !changed && {
+            let m = MEDIA.lock().unwrap();
+            m.since
+                .is_some_and(|s| cover_due(s.elapsed().as_millis(), m.covers, m.art.is_empty()))
+        };
+        let art = if changed || due {
             cover(&p).unwrap_or_default()
         } else {
             vec![]
         };
-        let bg = if changed {
+        let bg = if changed || due {
             glow::Backdrop::sample(&art)
         } else {
             None
@@ -239,7 +295,7 @@ fn read(m: &Manager) -> windows::core::Result<State> {
                     + 11644473600000;
                 let delta = if playing {
                     t.LastUpdatedTime()
-                        .map_or(0, |x| (now - x.UniversalTime / 10000).max(0))
+                        .map_or(0, |x| since_update(x.UniversalTime, now))
                 } else {
                     0
                 };
@@ -256,6 +312,18 @@ fn read(m: &Manager) -> windows::core::Result<State> {
                 m.art = art;
                 island::ART_VERSION.fetch_add(1, Relaxed);
                 m.bg = bg;
+                m.since = Some(std::time::Instant::now());
+                m.covers = 0;
+            } else if due {
+                m.covers += 1;
+                if !art.is_empty() && art != m.art {
+                    m.art = art;
+                    m.bg = bg;
+                    island::ART_VERSION.fetch_add(1, Relaxed);
+                    unsafe {
+                        PostMessageW(prefs::player(), WM_APP, 0, 0);
+                    }
+                }
             }
             m.dur = dur;
             let estimate = m.playhead_ms();
@@ -526,7 +594,7 @@ fn config_text() -> String {
     )
 }
 fn save() {
-    let _ = std::fs::write(config(), config_text());
+    let _ = install::replace_file(&config(), config_text().as_bytes(), 2);
 }
 unsafe fn resize(h: HWND) {
     KillTimer(h, 4);
@@ -1015,6 +1083,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
             DestroyIcon(icon());
             PostQuitMessage(0)
         }
+        // Restore Spotify's volume before Windows ends the process during sign-out.
+        WM_ENDSESSION if w != 0 => audio::stop(),
         WM_CLOSE => {
             spotify::manual();
             if tray(h, NIM_MODIFY) || tray(h, NIM_ADD) {
@@ -1281,6 +1351,7 @@ fn main() {
         shortcuts::start(h);
         audio::start(h);
         profiles::load();
+        save();
         let (tx, rx) = mpsc::sync_channel(3);
         TX.set(tx).unwrap();
         let handle = h as usize;

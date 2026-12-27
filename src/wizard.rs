@@ -2,7 +2,9 @@ use super::*;
 static PAGE: AtomicI32 = AtomicI32::new(0);
 static DONE: AtomicBool = AtomicBool::new(false);
 const HELP: &str = include_str!("../help.txt");
-const LICENSE: &str = include_str!("OFL.txt");
+const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES.txt");
+const LICENSE: &str = include_str!("../LICENSE");
+const FONT_LICENSE: &str = include_str!("OFL.txt");
 fn spot(x: i32, y: i32) -> i32 {
     if !(0..W).contains(&x) || !(0..H).contains(&y) {
         return -1;
@@ -435,6 +437,20 @@ unsafe extern "system" fn help_proc(h: HWND, msg: u32, w: usize, l: isize) -> is
 }
 pub unsafe fn help(owner: HWND) {
     let cls = wide("KipGuide");
+    let mut other = nil();
+    loop {
+        other = FindWindowExW(nil(), other, cls.as_ptr(), nil());
+        if other.is_null() {
+            break;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(other, &mut pid);
+        if pid == std::process::id() {
+            ShowWindow(other, SW_RESTORE);
+            SetForegroundWindow(other);
+            return;
+        }
+    }
     let inst = GetModuleHandleW(nil());
     let wc = WNDCLASSW {
         lpfnWndProc: Some(help_proc),
@@ -463,7 +479,8 @@ pub unsafe fn help(owner: HWND) {
         let mut r = zeroed();
         GetClientRect(h, &mut r);
         display::init(h);
-        let body = format!("{}\n\n{}", HELP, LICENSE)
+        let body = [HELP, NOTICES, LICENSE, FONT_LICENSE]
+            .join("\n\n")
             .replace("\r\n", "\n")
             .replace("\n", "\r\n");
         let edit = CreateWindowExW(
