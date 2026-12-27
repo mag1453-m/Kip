@@ -20,7 +20,7 @@ pub static MINI: AtomicBool = AtomicBool::new(false);
 static MANUAL: AtomicBool = AtomicBool::new(false);
 static BOOT: AtomicBool = AtomicBool::new(true);
 pub static LOW: AtomicBool = AtomicBool::new(false);
-pub const FIELDS: [(&str, &AtomicBool); 18] = [
+pub const FIELDS: [(&str, &AtomicBool); 17] = [
     ("updates", &updates::ENABLED),
     ("streamer", &display::STREAM),
     ("web", &web::ENABLED),
@@ -38,7 +38,6 @@ pub const FIELDS: [(&str, &AtomicBool); 18] = [
     ("live", &audio::LIVE),
     ("wheel", &audio::WHEEL),
     ("song", &island::POP),
-    ("island_lyrics", &island::ALLOW_LYRICS),
 ];
 pub fn load(cfg: &str) {
     shortcuts::load(cfg);
@@ -59,6 +58,7 @@ pub fn load(cfg: &str) {
                 match k {
                     "x" => X.store(n, Relaxed),
                     "y" => Y.store(n, Relaxed),
+                    "view" => island::VIEW.store(n.clamp(0, 2), Relaxed),
                     "cs2" => profiles::CS_MODE.store(n.clamp(0, 2), Relaxed),
                     "opacity" => ALPHA.store(n.clamp(10, 100), Relaxed),
                     _ => (),
@@ -79,6 +79,7 @@ pub fn extra() -> String {
         out.push_str(&format!("\n{name}={}", f.load(Relaxed)));
     }
     out.push_str(&format!("\nmonitor={}", display::saved()));
+    out.push_str(&format!("\nview={}", island::VIEW.load(Relaxed)));
     out.push_str(&format!("\ncs2={}", profiles::CS_MODE.load(Relaxed)));
     out.push_str(&shortcuts::save());
     out.push_str(concat!("\nversion=", env!("CARGO_PKG_VERSION")));
@@ -272,15 +273,25 @@ pub fn accent(m: &Media) -> u32 {
     }
     0x96eeb1
 }
+pub fn tone(bg: Option<&glow::Backdrop>, amount: f32) -> u32 {
+    match bg {
+        Some(b) if THEME.load(Relaxed) => b.tone(amount),
+        _ if amount < 0.16 => BG,
+        _ => 0x242221,
+    }
+}
 #[test]
 fn saved_options() {
     let before = format!("220\ntrue\ntrue{}", extra());
-    load("220\ntrue\ntrue\nopacity=58\nclick=true\nstart=false\nx=420\ny=200");
+    load("220\ntrue\ntrue\nopacity=58\nclick=true\nstart=false\nx=420\ny=200\nview=2");
     assert_eq!(ALPHA.load(Relaxed), 58);
     assert!(CLICK.load(Relaxed));
     assert!(!START.load(Relaxed));
     assert_eq!(coords(220), (420, 200));
+    assert_eq!(island::VIEW.load(Relaxed), 2);
+    assert!(extra().contains("\nview=2"));
     load(&before);
+    assert_eq!(island::VIEW.load(Relaxed), 0);
 }
 #[test]
 #[ignore]

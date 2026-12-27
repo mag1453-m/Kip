@@ -47,6 +47,9 @@ pub fn adjust(delta: i32) {
         }
     }
 }
+pub fn level() -> Option<i32> {
+    Some(NOTICE.load(Relaxed)).filter(|v| *v >= 0)
+}
 pub fn notice() -> Option<String> {
     match NOTICE.load(Relaxed) {
         -1 => None,

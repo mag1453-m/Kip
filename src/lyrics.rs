@@ -344,12 +344,8 @@ pub unsafe fn panel(dst: HDC, n: i32, pos: i64, bg: Option<&glow::Backdrop>) {
     let old = SelectObject(dc, bmp);
     SelectObject(dc, GetStockObject(NULL_PEN));
     SetBkMode(dc, TRANSPARENT as i32);
-    shape(dc, 0, 0, w, n, 0, 0x181615);
-    if let Some(b) = bg {
-        if prefs::THEME.load(Relaxed) || compact {
-            b.draw(dc, w, n, compact && ART.load(Relaxed));
-        }
-    }
+    let back = prefs::tone(bg, 0.2);
+    shape(dc, 0, 0, w, n, 0, back);
     let mut page = PAGE.lock().unwrap();
     let p = &mut *page;
     let hover = if compact {
@@ -369,7 +365,7 @@ pub unsafe fn panel(dst: HDC, n: i32, pos: i64, bg: Option<&glow::Backdrop>) {
         );
     }
     let font = CreateFontW(
-        -(n / 16).clamp(15, 19),
+        -(n / 14).clamp(17, 24),
         0,
         0,
         0,
@@ -405,14 +401,14 @@ pub unsafe fn panel(dst: HDC, n: i32, pos: i64, bg: Option<&glow::Backdrop>) {
                 DrawTextW(dc, text.as_ptr(), -1, &mut r, flags | DT_CALCRECT);
 
                 rows.push((text, total, r.bottom));
-                total += r.bottom + 10;
+                total += r.bottom + 12;
             }
             p.rows = rows;
             p.layout = (w, n);
             p.offset = None;
         }
         let rows = &p.rows;
-        let total = rows.last().map_or(0, |r| r.1 + r.2 + 10);
+        let total = rows.last().map_or(0, |r| r.1 + r.2 + 12);
         let center = rows.get(current).map_or(0, |r| r.1 + r.2 / 2);
         let area = n - 64;
         p.limit = (total - area).max(0);
@@ -450,7 +446,7 @@ pub unsafe fn panel(dst: HDC, n: i32, pos: i64, bg: Option<&glow::Backdrop>) {
                 if !sync || i == current {
                     WHITE
                 } else {
-                    0xccc9c6
+                    settings::mix(back, WHITE, if i < current { 0.4 } else { 0.58 })
                 },
             );
             let mut r = RECT {
@@ -844,43 +840,50 @@ fn motion_is_time_based() {
     assert_eq!(previous, 50.);
 }
 
-fn timed_line(v: &Lines, pos: i64) -> (&str, f32) {
-    let i = v.partition_point(|(t, _)| *t <= pos);
-    if i == 0 {
-        return ("♪", 0.);
+fn timed_line(v: &Lines, pos: i64) -> Option<(i64, &str, f32)> {
+    let i = v.partition_point(|(t, _)| *t <= pos).checked_sub(1)?;
+    let (start, text) = &v[i];
+    if *start < 0 || text.trim().is_empty() {
+        return None;
     }
-    let (start, text) = &v[i - 1];
-    let end = v.get(i).map_or(*start + 5000, |line| line.0);
+    let end = v.get(i + 1).map_or(*start + 5000, |line| line.0);
     let fraction = (pos - start) as f32 / (end - start).max(1) as f32;
-    (text, ((fraction - 0.12) / 0.76).clamp(0., 1.))
+    Some((*start, text, ((fraction - 0.12) / 0.76).clamp(0., 1.)))
 }
-pub unsafe fn island_line(dc: HDC, key: &str, pos: i64, x: i32, y: i32, w: i32, accent: u32) {
+// The line being sung now, and how far it has progressed.
+pub fn island_now(key: &str, pos: i64) -> Option<(String, f32)> {
     let mut page = PAGE.lock().unwrap();
-    page.island_ms = None;
-    if page.key != key {
-        return;
-    }
-    page.island_ms = match &page.status {
-        ResultState::Found(v) => v
-            .partition_point(|(t, _)| *t <= pos)
-            .checked_sub(1)
-            .map(|i| v[i].0)
-            .filter(|t| *t >= 0),
+    let now = match &page.status {
+        ResultState::Found(v) if page.key == key => {
+            timed_line(v, pos).map(|(t, s, k)| (t, s.to_string(), k))
+        }
         _ => None,
     };
-    let (text, progress) = match &page.status {
-        ResultState::Found(v) if !v.is_empty() && v[0].0 >= 0 => timed_line(v, pos),
-        ResultState::Found(_) => (lang::pick("No timed lyrics", "Zamanlı söz yok"), 0.),
-        ResultState::Missing => (lang::pick("No lyrics yet", "Henüz söz eklenmedi"), 0.),
-        ResultState::Error => (lang::pick("Lyrics unavailable", "Sözler yüklenemedi"), 0.),
-        _ => ("…", 0.),
-    };
+    page.island_ms = now.as_ref().map(|v| v.0);
+    now.map(|v| (v.1, v.2))
+}
+pub fn island_note() -> &'static str {
+    match &PAGE.lock().unwrap().status {
+        ResultState::Found(v) if v[0].0 < 0 => lang::pick("No timed lyrics", "Zamanlı söz yok"),
+        ResultState::Found(_) => lang::pick("Lyrics on", "Sözler açık"),
+        ResultState::Missing => lang::pick("No lyrics yet", "Henüz söz eklenmedi"),
+        ResultState::Error => lang::pick("Lyrics unavailable", "Sözler yüklenemedi"),
+        _ => lang::pick("Looking for lyrics…", "Şarkı sözleri aranıyor…"),
+    }
+}
+pub unsafe fn island_line(
+    dc: HDC,
+    (text, progress): (&str, f32),
+    (x, y, w): (i32, i32, i32),
+    color: u32,
+    center: bool,
+) {
     let font = CreateFontW(
         -14,
         0,
         0,
         0,
-        600,
+        700,
         0,
         0,
         0,
@@ -898,19 +901,36 @@ pub unsafe fn island_line(dc: HDC, key: &str, pos: i64, x: i32, y: i32, w: i32, 
     GetTextExtentPoint32W(dc, s.as_ptr(), s.len() as i32 - 1, &mut size);
     let left = if size.cx > w {
         x - ((size.cx - w) as f32 * progress).round() as i32
-    } else {
+    } else if center {
         x + (w - size.cx) / 2
+    } else {
+        x
     };
     IntersectClipRect(dc, x, y, x + w, y + 21);
-    SetTextColor(dc, accent);
+    SetTextColor(dc, color);
     TextOutW(dc, left, y, s.as_ptr(), s.len() as i32 - 1);
     RestoreDC(dc, saved);
     DeleteObject(font);
 }
 #[test]
 fn timed_island_line() {
-    let lines = vec![(1000, "first".to_string()), (3000, "second".to_string())];
-    assert_eq!(timed_line(&lines, 500).0, "♪");
-    assert_eq!(timed_line(&lines, 2000), ("first", 0.5));
-    assert_eq!(timed_line(&lines, 3000), ("second", 0.));
+    let lines = vec![
+        (1000, "first".to_string()),
+        (3000, "second".to_string()),
+        (4000, " ".to_string()),
+    ];
+    assert_eq!(timed_line(&lines, 500), None);
+    assert_eq!(timed_line(&lines, 2000), Some((1000, "first", 0.5)));
+    assert_eq!(timed_line(&lines, 3000), Some((3000, "second", 0.)));
+    assert_eq!(timed_line(&lines, 4100), None);
+    assert_eq!(timed_line(&vec![(-1, "plain".to_string())], 10), None);
+}
+#[cfg(test)]
+pub fn sample(key: &str, ms: i64, text: &str) {
+    *PAGE.lock().unwrap() = Page {
+        key: key.into(),
+        scroll: -1,
+        status: ResultState::Found(vec![(ms, text.into()), (ms + 4000, "Son".into())]),
+        ..Page::default()
+    };
 }

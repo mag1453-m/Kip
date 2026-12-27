@@ -200,24 +200,7 @@ fn cover(
         )?
         .get()?
         .DetachPixelData()?;
-    let mut data = pixels.to_vec();
-    data.extend_from_slice(&pixels);
-    for (i, row) in data.chunks_mut(320 * 4).enumerate() {
-        let y = (i % 320) as f32;
-        let (start, width, shade) = if i < 320 {
-            (171., 114., 0.90)
-        } else {
-            (55., 161., 0.97)
-        };
-        let t = ((y - start) / width).clamp(0., 1.);
-        let alpha = 1. - t * t * (3. - 2. * t) * shade;
-        for px in row.chunks_exact_mut(4) {
-            for c in &mut px[..3] {
-                *c = (*c as f32 * alpha + 9. * (1. - alpha)) as u8;
-            }
-        }
-    }
-    Ok(data)
+    Ok(pixels.to_vec())
 }
 type State = (String, String, bool);
 static NOW: Mutex<Option<State>> = Mutex::new(None);
@@ -473,6 +456,51 @@ unsafe fn label(
     SelectObject(dc, old);
     DeleteObject(font);
 }
+// Right-aligned at `x`.
+unsafe fn label_right(dc: HDC, s: &str, x: i32, y: i32, size: i32, c: u32) {
+    let font = CreateFontW(
+        -size,
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        5,
+        0,
+        wide(visuals::face()).as_ptr(),
+    );
+    let old = SelectObject(dc, font);
+    SetTextColor(dc, c);
+    let mut r = RECT {
+        left: x - 200,
+        top: y,
+        right: x,
+        bottom: y + size + 9,
+    };
+    let flags = DT_SINGLELINE | DT_NOPREFIX | DT_RIGHT;
+    DrawTextW(dc, wide(s).as_ptr(), -1, &mut r, flags);
+    SelectObject(dc, old);
+    DeleteObject(font);
+}
+fn clock(pos: i64, dur: i64) -> String {
+    let time = |v: i64| format!("{}:{:02}", v / 60, v % 60);
+    if dur > 0 {
+        format!("{} / {}", time(pos.clamp(0, dur)), time(dur))
+    } else {
+        time(pos.max(0))
+    }
+}
+#[test]
+fn clock_text() {
+    assert_eq!(clock(85, 203), "1:25 / 3:23");
+    assert_eq!(clock(999, 203), "3:23 / 3:23");
+    assert_eq!(clock(5, 0), "0:05");
+}
 
 use std::sync::atomic::AtomicBool;
 use windows_sys::Win32::{System::Threading::*, UI::Shell::*};
@@ -726,149 +754,66 @@ unsafe fn paint(h: HWND) {
     let media = MEDIA.lock().unwrap();
     let (title, artist) = lang::metadata(title, artist, media.key.is_empty());
     let accent = prefs::accent(&media);
-    let art = ART.load(Relaxed) && media.art.len() == 320 * 320 * 8;
+    let art = ART.load(Relaxed) && media.art.len() >= 320 * 320 * 4;
     let t = REVEAL.load(Relaxed) as f32 / 12.;
     let ease = t * t * (3. - 2. * t);
-    let draw_background = |dc: HDC, offset: usize| {
-        shape(dc, 0, 0, n, n, 0, BG);
-
-        if art {
-            let mut info: BITMAPINFO = zeroed();
-            info.bmiHeader.biSize = 40;
-            info.bmiHeader.biWidth = 320;
-            info.bmiHeader.biHeight = -320;
-            info.bmiHeader.biPlanes = 1;
-            info.bmiHeader.biBitCount = 32;
-            SetStretchBltMode(dc, HALFTONE);
-            SetBrushOrgEx(dc, 0, 0, nil());
-            StretchDIBits(
-                dc,
-                0,
-                0,
-                n,
-                n,
-                0,
-                0,
-                320,
-                320,
-                media.art.as_ptr().add(offset).cast(),
-                &info,
-                DIB_RGB_COLORS,
-                SRCCOPY,
-            );
-        }
-    };
-    if ease < 1. {
-        draw_background(dc, 0);
+    let hot = HOVER.load(Relaxed);
+    let c = cover_height(n);
+    shape(dc, 0, 0, n, n, 0, prefs::tone(media.bg.as_ref(), 0.13));
+    if art {
+        // Fill the wide area with the middle of the cover.
+        let rows = 320 * c / n;
+        let skip = ((320 - rows) / 2 * 320 * 4) as usize;
+        let mut info: BITMAPINFO = zeroed();
+        info.bmiHeader.biSize = 40;
+        info.bmiHeader.biWidth = 320;
+        info.bmiHeader.biHeight = -rows;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        SetStretchBltMode(dc, HALFTONE);
+        SetBrushOrgEx(dc, 0, 0, nil());
+        StretchDIBits(
+            dc,
+            0,
+            0,
+            n,
+            c,
+            0,
+            0,
+            320,
+            rows,
+            media.art.as_ptr().add(skip).cast(),
+            &info,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        );
+    } else {
+        shape(dc, 0, 0, n, c, 0, settings::mix(BG, accent, 0.12));
+        label(dc, "♪", 0, c / 2 - n / 7, n, n / 5, true, accent, true);
     }
     if ease > 0. {
+        // The corner buttons fade in over the cover.
         let layer = CreateCompatibleDC(dst);
-        let surface = CreateCompatibleBitmap(dst, n, n);
+        let surface = CreateCompatibleBitmap(dst, n, 42);
         let previous = SelectObject(layer, surface);
         SelectObject(layer, GetStockObject(NULL_PEN));
         SetBkMode(layer, TRANSPARENT as i32);
-        let base = dc;
-        let dc = layer;
-        draw_background(dc, 320 * 320 * 4);
-        let hot = HOVER.load(Relaxed);
-        spotify::logo(dc, 21, 21, hot == spotify::BUTTON);
-        let contrast = if art {
-            visuals::contrast(dc, n - 19, 19)
-        } else {
-            0xffffff
-        };
-        visuals::icon_at(
-            dc,
-            n - 19,
-            19,
-            if hot == 5 { 21 } else { 18 },
-            5,
-            contrast,
-            false,
-        );
-        let bar = n * 73 / 100;
-        let drag = DRAG.load(Relaxed);
-        if media.dur > 0 {
-            let pos = if drag >= 0 { drag as i64 } else { media.pos };
-            let w = ((n - 40) as i64 * pos / media.dur).clamp(0, (n - 40) as i64) as i32;
-            shape(dc, 20, bar, n - 40, 3, 3, 0x676565);
-            if w > 0 {
-                shape(dc, 20, bar, w, 3, 3, accent)
-            }
-            {
-                shape(dc, 17 + w, bar - 2, 7, 7, 7, WHITE);
-                let time = |v: i64| format!("{}:{:02}", v / 60, v % 60);
-                label(dc, &time(pos), 18, bar + 5, 44, 12, false, WHITE, false);
-                let end = time(media.dur);
-                label(
-                    dc,
-                    &end,
-                    n - 20 - (end.len() as i32 * 6),
-                    bar + 5,
-                    48,
-                    12,
-                    false,
-                    WHITE,
-                    false,
-                );
-            }
-        }
-        let pending = PENDING.load(Relaxed);
-        let active = if pending >= 0 { pending == 1 } else { *playing };
-        for i in [1, 2, 3, 6, 7, 8] {
-            let (x, y) = button(n, i);
-            let mode = match i {
-                6 => lyrics::SHUFFLE.load(Relaxed),
-                7 => lyrics::REPEAT.load(Relaxed),
-                8 => {
-                    if lyrics::missing() {
-                        -1
-                    } else {
-                        lyrics::OPEN.load(Relaxed) as i32
-                    }
-                }
-                _ => 0,
-            };
-            let size = match i {
-                2 => (n / 7).clamp(32, 50),
-                1 | 3 => (n / 11).clamp(20, 28),
-                _ => (n / 11).clamp(20, 26),
-            } + if hot == i && mode >= 0 { 2 } else { 0 };
-            let color = if i == 2 && prefs::THEME.load(Relaxed) {
-                accent
-            } else if mode < 0 {
-                0x737373
-            } else if mode > 0 {
-                accent
-            } else if i <= 3 || hot == i {
-                0xffffff
-            } else {
-                0xd7d7d7
-            };
-            visuals::icon_at(
-                dc,
-                x,
-                y,
-                size,
-                i,
-                color,
-                if i == 2 { active } else { mode == 1 },
-            );
-            if mode > 0 {
-                shape(dc, x - 2, y + size / 2 + 2, 4, 4, 4, color);
-            }
-        }
+        BitBlt(layer, 0, 0, n, 42, dc, 0, 0, SRCCOPY);
+        spotify::logo(layer, 21, 21, hot == spotify::BUTTON);
+        let contrast = visuals::contrast(layer, n - 19, 19);
+        let size = if hot == 5 { 21 } else { 18 };
+        visuals::icon_at(layer, n - 19, 19, size, 5, contrast, false);
         AlphaBlend(
-            base,
-            0,
-            0,
-            n,
-            n,
             dc,
             0,
             0,
             n,
+            42,
+            layer,
+            0,
+            0,
             n,
+            42,
             BLENDFUNCTION {
                 BlendOp: 0,
                 BlendFlags: 0,
@@ -880,24 +825,86 @@ unsafe fn paint(h: HWND) {
         DeleteObject(surface);
         DeleteDC(layer);
     }
+    let drag = DRAG.load(Relaxed);
+    let pos = if drag >= 0 { drag as i64 } else { media.pos };
+    let seeking = hot == 4 || drag >= 0;
+    let bar = if seeking { 5 } else { 3 };
+    shape(dc, 0, c - bar / 2, n, bar, 0, 0x676565);
+    if media.dur > 0 {
+        let w = (n as i64 * pos / media.dur).clamp(0, n as i64) as i32;
+        let color = if seeking { accent } else { WHITE };
+        shape(dc, 0, c - bar / 2, w, bar, 0, color);
+        if seeking {
+            shape(dc, (w - 6).clamp(0, n - 13), c - 6, 12, 12, 12, WHITE);
+        }
+    }
+    let pending = PENDING.load(Relaxed);
+    let active = if pending >= 0 { pending == 1 } else { *playing };
+    for i in [1, 2, 3, 6, 7, 8] {
+        let (x, y) = button(n, i);
+        let mode = match i {
+            6 => lyrics::SHUFFLE.load(Relaxed),
+            7 => lyrics::REPEAT.load(Relaxed),
+            8 if lyrics::missing() => -1,
+            8 => lyrics::OPEN.load(Relaxed) as i32,
+            _ => 0,
+        };
+        let size = match i {
+            2 => (n / 9).clamp(28, 38),
+            1 | 3 => (n / 12).clamp(20, 28),
+            _ => (n / 15).clamp(17, 22),
+        } + if hot == i && mode >= 0 { 2 } else { 0 };
+        let color = if mode < 0 {
+            0x737373
+        } else if mode > 0 {
+            accent
+        } else if i <= 3 || hot == i {
+            WHITE
+        } else {
+            0xb4b4b4
+        };
+        visuals::icon_at(
+            dc,
+            x,
+            y,
+            size,
+            if i == 2 { 12 } else { i },
+            color,
+            if i == 2 { active } else { mode == 1 },
+        );
+        if mode > 0 {
+            shape(dc, x - 2, y + size / 2 + 2, 4, 4, 4, color);
+        }
+    }
     let title_size = (n / 17).clamp(15, 20);
     let artist_size = (n / 21).clamp(12, 16);
-    let resting = n - title_size - artist_size - n / 15 - 6;
-    let raised = n * 73 / 100 - title_size - artist_size - 18;
-    let y = resting - ((resting - raised) as f32 * ease).round() as i32;
-    label(dc, title, 10, y, n - 20, title_size, true, WHITE, true);
+    let m = margin(n);
+    let y = c + (n - c) * 11 / 100;
+    let artist_y = y + title_size + 5;
+    label(dc, title, m, y, n - 2 * m, title_size, true, WHITE, false);
+    // Small players have no room for the time next to the buttons.
+    let (time_y, reserved) = if n < 340 {
+        (artist_y, 82)
+    } else {
+        (button(n, 1).1 - 9, 0)
+    };
+    let shown = media.dur > 0;
+    let width = n - 2 * m - if shown { reserved } else { 0 };
     label(
         dc,
         artist,
-        10,
-        y + title_size + 4,
-        n - 20,
+        m,
+        artist_y,
+        width,
         artist_size,
         false,
-        0xd8d8d8,
-        true,
+        0xc4c4c4,
+        false,
     );
-    if ease > 0. && HOVER.load(Relaxed) == 8 && lyrics::missing() {
+    if shown {
+        label_right(dc, &clock(pos, media.dur), n - m, time_y, 12, 0xc4c4c4);
+    }
+    if hot == 8 && lyrics::missing() {
         shape(dc, 6, 8, n - 12, 46, 12, 0x1d1d1d);
         label(
             dc,
@@ -966,16 +973,24 @@ unsafe fn paint(h: HWND) {
     DeleteDC(dc);
     EndPaint(h, &ps);
 }
+fn cover_height(n: i32) -> i32 {
+    n - 92 - (n - 220) * 48 / 180
+}
+fn margin(n: i32) -> i32 {
+    n / 15
+}
 fn button(n: i32, i: i32) -> (i32, i32) {
-    let slot = match i {
-        6 => 0,
-        1 => 1,
-        2 => 2,
-        3 => 3,
-        7 => 4,
-        _ => 5,
+    let wide = 33 + (n - 220) * 11 / 180;
+    let near = 26 + (n - 220) * 8 / 180;
+    let x = match i {
+        1 => 0,
+        2 => wide,
+        3 => 2 * wide,
+        6 => 3 * wide + 2,
+        7 => 3 * wide + 2 + near,
+        _ => 3 * wide + 2 + 2 * near,
     };
-    (n * (2 * slot + 1) / 12, n * 88 / 100)
+    (margin(n) + 10 + x, n - (n - cover_height(n)) * 23 / 100)
 }
 fn hit(l: isize) -> i32 {
     if prefs::ISLAND.load(Relaxed) && !overlay() {
@@ -997,12 +1012,13 @@ fn hit(l: isize) -> i32 {
     if x >= n - 38 && y <= 38 {
         return 5;
     }
-    if (y - n * 73 / 100).abs() <= 9 && x >= 14 && x <= n - 14 && MEDIA.lock().unwrap().dur > 0 {
+    if (y - cover_height(n)).abs() <= 7 && MEDIA.lock().unwrap().dur > 0 {
         return 4;
     }
     for i in [1, 2, 3, 6, 7, 8] {
         let (a, b) = button(n, i);
-        if (x - a).pow(2) + (y - b).pow(2) <= (n / 12).clamp(17, 28).pow(2) {
+        let reach = if i <= 3 { n / 14 } else { n / 17 };
+        if (x - a).pow(2) + (y - b).pow(2) <= reach.pow(2) {
             return i;
         }
     }
@@ -1012,8 +1028,8 @@ fn seek(l: isize) -> i32 {
     if prefs::ISLAND.load(Relaxed) {
         return island::seek(l);
     }
-    let len = SIZE.load(Relaxed) - 40;
-    let x = (l as i16 as i32 - 20).clamp(0, len);
+    let len = SIZE.load(Relaxed);
+    let x = (l as i16 as i32).clamp(0, len);
     let dur = MEDIA.lock().unwrap().dur;
     ((x as i64 * dur / len as i64).min((dur - 1).max(0))) as i32
 }
@@ -1135,6 +1151,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                 || changed
                 || OVER.load(Relaxed)
                 || prefs::mini()
+                || !prefs::ISLAND.load(Relaxed)
                 || LAST.load(Relaxed) == 0
             {
                 InvalidateRect(h, nil(), 0);
@@ -1206,7 +1223,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
         },
         WM_MOUSEMOVE => {
             KillTimer(h, 21);
-            if prefs::mini() || island::folding() {
+            if (prefs::mini() || island::folding()) && profiles::game_side() == 0 {
                 island::transition(h, false);
             }
             let first = !OVER.swap(true, Relaxed);
@@ -1258,7 +1275,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
         }
         WM_LBUTTONDOWN => match hit(l) {
             12 => lyrics::jump(h, None),
-            8 if prefs::ISLAND.load(Relaxed) => island::lyrics_toggle(h),
+            8 if prefs::ISLAND.load(Relaxed) => island::view(h, !island::lyrics_visible() as i32),
             spotify::BUTTON => spotify::open(),
             8 => lyrics::toggle(h),
             9 | 10 => lyrics::panel_click(h, l),
@@ -1398,11 +1415,111 @@ mod tests {
         MEDIA.lock().unwrap().dur = 120;
         for n in [220, 280, 340, 400] {
             SIZE.store(n, Relaxed);
-            assert_eq!(seek(20), 0);
+            assert_eq!(seek(0), 0);
             assert_eq!(seek((n / 2) as isize), 60);
             assert_eq!(seek(n as isize), 119);
-            assert_eq!(hit(((n * 73 / 100) << 16 | n / 2) as isize), 4);
+            assert_eq!(hit((cover_height(n) << 16 | n / 2) as isize), 4);
+            for i in [1, 2, 3, 6, 7, 8] {
+                let (x, y) = button(n, i);
+                assert_eq!(hit((y << 16 | x) as isize), i);
+                assert!(x + 10 < n && y + 14 < n);
+            }
         }
+    }
+}
+#[cfg(test)]
+#[test]
+#[ignore]
+fn player_render() {
+    unsafe {
+        let class = wide("KipPaintTest");
+        unsafe extern "system" fn quiet(h: HWND, m: u32, w: usize, l: isize) -> isize {
+            DefWindowProcW(h, m, w, l)
+        }
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(quiet),
+            hInstance: GetModuleHandleW(nil()),
+            lpszClassName: class.as_ptr(),
+            ..zeroed()
+        };
+        RegisterClassW(&wc);
+        let sample = island::sample_art();
+        for (name, n, over, art, title) in [
+            ("220", 220, false, true, "Son Vapur"),
+            (
+                "280",
+                280,
+                true,
+                true,
+                "Çok Uzun Bir Şarkı Adı Böyle Görünür",
+            ),
+            ("400", 400, true, true, "Son Vapur"),
+            ("plain", 280, false, false, "Son Vapur"),
+        ] {
+            SIZE.store(n, Relaxed);
+            let art = if art { sample.clone() } else { vec![] };
+            *MEDIA.lock().unwrap() = Media {
+                key: "k / a".into(),
+                bg: glow::Backdrop::sample(&art),
+                art,
+                pos: 85,
+                dur: 203,
+                ..Default::default()
+            };
+            *NOW.lock().unwrap() = Some((title.into(), "Deniz Ay".into(), true));
+            REVEAL.store(if over { 12 } else { 0 }, Relaxed);
+            HOVER.store(if over { 4 } else { 0 }, Relaxed);
+            lyrics::SHUFFLE.store(0, Relaxed);
+            lyrics::REPEAT.store(1, Relaxed);
+            let h = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                class.as_ptr(),
+                nil(),
+                WS_POPUP,
+                20,
+                20,
+                n,
+                n,
+                nil(),
+                nil(),
+                GetModuleHandleW(nil()),
+                nil(),
+            );
+            ShowWindow(h, SW_SHOWNOACTIVATE);
+            InvalidateRect(h, nil(), 0);
+            paint(h);
+            let bmp = LAST.load(Relaxed) as HBITMAP;
+            assert!(!bmp.is_null());
+            let screen = GetDC(nil());
+            let mut info: BITMAPINFO = zeroed();
+            info.bmiHeader.biSize = 40;
+            info.bmiHeader.biWidth = n;
+            info.bmiHeader.biHeight = -n;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            let mut buf = vec![0u8; (n * n * 4) as usize];
+            let rows = GetDIBits(
+                screen,
+                bmp,
+                0,
+                n as u32,
+                buf.as_mut_ptr().cast(),
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            assert_eq!(rows, n);
+            assert!(buf.iter().filter(|v| **v > 170).count() > 300);
+            if let Ok(dir) = std::env::var("KIP_PREVIEW") {
+                std::fs::write(format!("{dir}/player-{name}.bgra"), buf).unwrap();
+            }
+            ReleaseDC(nil(), screen);
+            DestroyWindow(h);
+            dispose_frame(&LAST);
+        }
+        *MEDIA.lock().unwrap() = Media::default();
+        *NOW.lock().unwrap() = None;
+        REVEAL.store(0, Relaxed);
+        HOVER.store(0, Relaxed);
     }
 }
 #[cfg(test)]
@@ -1485,7 +1602,8 @@ fn transitions() {
                     assert_eq!(r.left, anchor);
                     assert_eq!(r.top, 60);
                     assert_eq!(RIGHT.load(Relaxed), anchor == 100);
-                    assert_eq!(hit(((193 << 16) + 201) as isize), 8);
+                    let (x, y) = button(220, 8);
+                    assert_eq!(hit(((y << 16) + x) as isize), 8);
                     last = current;
                 }
                 assert_eq!(last, if opening { 260 } else { 0 });

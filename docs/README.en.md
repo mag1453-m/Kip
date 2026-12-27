@@ -19,7 +19,7 @@ Choose a monitor, configure global shortcuts, customize the cover and opacity, o
 - Web detection matches accessible browser window and tab information against Windows media sessions locally. Browser support varies. Use the web player for volume.
 - Opening lyrics sends track and artist information to LRCLIB. Lookups continue on track changes while lyrics remain open.
 - Preferences and game profiles are stored under `%LOCALAPPDATA%\Kip`.
-- Automatic updates check GitHub Releases after startup and every six hours. Kip verifies the signed release metadata and executable digest before installing a newer build at the next launch. Disable automatic checks under Settings → Updates.
+- Automatic updates check GitHub Releases after startup and every six hours. Kip verifies the signed release metadata and executable digest before installing a newer build at the next launch. Disable automatic checks under Settings → System.
 
 See [development and signing](DEVELOPMENT.md) for build instructions. Kip is independent of Spotify.
 

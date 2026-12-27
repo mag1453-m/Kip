@@ -20,13 +20,11 @@ Kaldırmak için Windows Ayarlar › Uygulamalar › Yüklü uygulamalar bölüm
 
 | Bölüm | Denetimler |
 | --- | --- |
-| Dinamik Ada | Şarkı değişiminde genişleme, canlı ses dalgası ve tek satır söz |
+| Dinamik Ada | Şarkı adı, şarkı sözü veya sadece kapak görünümü, şarkı değişiminde büyüme ve ses dalgası |
 | Oynatıcı | Albüm kapağı, renkler, boyut, opaklık, monitör ve konum |
 | Ses ve sözler | Discord sesi geldiğinde müziği kısma, tekerlekle ses ayarı ve zamanlı sözlere tıklayarak sarma |
 | Oyun | Tıklamaları geçirme, performans ve yayıncı modları, CS2 skor yerleşimi ve oyun profilleri |
-| Kısayollar | Oynatma, önceki ve sonraki parça, ses kontrolü |
-| Sistem | Türkçe ve İngilizce, başlangıç tercihleri, Spotify Web algılama |
-| Güncellemeler | Otomatik veya elle sürüm kontrolü |
+| Sistem | Türkçe ve İngilizce, başlangıç tercihleri, Spotify Web algılama, kısayollar ve güncellemeler |
 
 <details>
 <summary>Oyun ayarlarını göster</summary>

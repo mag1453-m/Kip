@@ -1,16 +1,15 @@
 use super::*;
 use prefs::{ISLAND, LOW, MINI};
 pub static POP: AtomicBool = AtomicBool::new(true);
-pub static ALLOW_LYRICS: AtomicBool = AtomicBool::new(true);
-pub static PIN: AtomicBool = AtomicBool::new(false);
+// What the resting island shows: 0 track title, 1 lyrics, 2 cover only.
+pub static VIEW: AtomicI32 = AtomicI32::new(0);
 pub fn lyrics_visible() -> bool {
-    ISLAND.load(Relaxed) && ALLOW_LYRICS.load(Relaxed) && PIN.load(Relaxed)
+    ISLAND.load(Relaxed) && VIEW.load(Relaxed) == 1
 }
-pub unsafe fn lyrics_toggle(h: HWND) {
-    if !ALLOW_LYRICS.load(Relaxed) {
-        return;
-    }
-    if !PIN.fetch_xor(true, Relaxed) {
+pub unsafe fn view(h: HWND, v: i32) {
+    VIEW.store(v, Relaxed);
+    save();
+    if lyrics_visible() {
         lyrics::retry();
     }
     lyrics::check(h);
@@ -81,13 +80,87 @@ pub fn folding() -> bool {
     ISLAND.load(Relaxed) && TARGET.load(Relaxed) == 0 && STEP.load(Relaxed) > 0
 }
 fn width() -> i32 {
-    356 + (SIZE.load(Relaxed) - 220) * 2 / 5
+    392 + (SIZE.load(Relaxed) - 220) * 2 / 5
 }
-fn compact() -> i32 {
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Rest {
+    Title,
+    Lyric,
+    Cover,
+    Volume,
+    Game,
+}
+const GAME: i32 = 76;
+// Keep the title when there is no line to show, such as during an intro.
+fn rest(line: bool) -> Rest {
     if profiles::game_side() != 0 {
-        return 220;
+        Rest::Game
+    } else if audio::NOTICE.load(Relaxed) != -1 {
+        Rest::Volume
+    } else {
+        match VIEW.load(Relaxed) {
+            1 if line => Rest::Lyric,
+            2 => Rest::Cover,
+            _ => Rest::Title,
+        }
     }
-    252 + (SIZE.load(Relaxed) - 220) / 6
+}
+fn rest_size(k: Rest) -> (i32, i32) {
+    match k {
+        Rest::Title => (212 + (SIZE.load(Relaxed) - 220) / 6, 38),
+        Rest::Lyric => (388, 38),
+        Rest::Cover => (84, 38),
+        Rest::Volume => (240, 38),
+        Rest::Game => (GAME, 30),
+    }
+}
+// Slide between resting sizes. Independent of opening, so both can overlap.
+struct Morph {
+    start: std::time::Instant,
+    from: (f32, f32),
+    to: (i32, i32),
+}
+static MORPH: Mutex<Option<Morph>> = Mutex::new(None);
+impl Morph {
+    fn at(&self, ms: f32) -> (f32, f32, f32) {
+        let t = 1. - (1. - (ms / 220.).clamp(0., 1.)).powi(3);
+        let mix = |a: f32, b: i32| a + (b as f32 - a) * t;
+        (mix(self.from.0, self.to.0), mix(self.from.1, self.to.1), t)
+    }
+    fn now(&self) -> (f32, f32, f32) {
+        self.at(self.start.elapsed().as_secs_f32() * 1000.)
+    }
+}
+fn morphing() -> bool {
+    MORPH
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|m| m.now().2 < 1.)
+}
+fn settle(want: (i32, i32), animate: bool) -> (i32, i32, f32) {
+    let mut slot = MORPH.lock().unwrap();
+    if !animate {
+        *slot = None;
+    }
+    let now = slot.as_ref().map(|m| (m.to, m.now()));
+    match now {
+        Some((to, _)) if to == want => (),
+        previous => {
+            let from = previous.map_or((want.0 as f32, want.1 as f32), |(_, v)| (v.0, v.1));
+            *slot = Some(Morph {
+                start: std::time::Instant::now(),
+                from,
+                to: want,
+            });
+            if previous.is_none() {
+                return (want.0, want.1, 1.);
+            }
+        }
+    }
+    let (w, h, t) = slot.as_ref().unwrap().now();
+    let even = |v: f32| (v / 2.).round() as i32 * 2;
+    (even(w), even(h), t)
 }
 pub fn progress() -> f32 {
     let x = STEP.load(Relaxed) as f32 / STEPS as f32;
@@ -97,10 +170,12 @@ pub fn progress() -> f32 {
 fn ease(x: f32) -> f32 {
     1. - (1. - x).powi(3)
 }
-fn dims(t: f32) -> (i32, i32, i32) {
-    let width = compact() + ((width() - compact()) as f32 * t).round() as i32;
-    let height = if lyrics_visible() { 78 } else { 48 } + (136. * t).round() as i32;
-    (width, height, 48 + (24. * t).round() as i32)
+const OPEN_H: i32 = 138;
+fn lerp(a: i32, b: i32, t: f32) -> i32 {
+    a + ((b - a) as f32 * t).round() as i32
+}
+fn dims(t: f32, (w, h): (i32, i32)) -> (i32, i32, i32) {
+    (lerp(w, width(), t), lerp(h, OPEN_H, t), lerp(h, 60, t))
 }
 fn canvas() -> i32 {
     width() + 16
@@ -108,7 +183,7 @@ fn canvas() -> i32 {
 unsafe fn place(h: HWND) {
     let a = prefs::area(h);
     let w = canvas();
-    let (left, top) = profiles::island_position(a, w, profiles::game_side(), compact());
+    let (left, top) = profiles::island_position(a, w, profiles::game_side(), GAME);
     SetWindowPos(
         h,
         HWND_TOPMOST,
@@ -124,6 +199,7 @@ unsafe fn clip(h: HWND) {
     UpdateWindow(h);
 }
 pub unsafe fn setup(h: HWND, small: bool) {
+    let small = small || (profiles::game_side() != 0 && !overlay());
     KillTimer(h, 23);
     *MOTION.lock().unwrap() = None;
     KillTimer(h, 21);
@@ -203,78 +279,75 @@ pub unsafe fn tick(h: HWND) {
         .as_ref()
         .map_or(goal, |m| m.sample(m.start.elapsed().as_secs_f32() * 1000.));
     let prev = STEP.swap(next, Relaxed);
+    let sliding = morphing();
     if next == goal {
-        KillTimer(h, 23);
-        *MOTION.lock().unwrap() = None;
+        if !sliding {
+            KillTimer(h, 23);
+        }
+        let opened = MOTION.lock().unwrap().take().is_some();
         MINI.store(next == 0, Relaxed);
-        heartbeat(h);
+        if opened || !sliding {
+            heartbeat(h);
+        }
+        if !sliding {
+            InvalidateRect(h, nil(), 0);
+        }
     }
-    if prev != next {
+    if prev != next || sliding {
         InvalidateRect(h, nil(), 0);
     }
 }
+// Open layout, in canvas pixels.
+const TEXT_X: i32 = 148;
+const TOP_Y: i32 = 26;
+const SEEK_Y: i32 = 70;
+const ROW_Y: i32 = 104;
+fn right() -> i32 {
+    canvas() - 26
+}
 fn xpos(i: i32) -> i32 {
-    let mid = canvas() / 2;
     match i {
-        1 => mid - 70,
-        2 => mid,
-        3 => mid + 70,
-        6 => 44,
-        7 => canvas() - 44,
-
-        5 => canvas() - 32,
-        _ => 0,
+        1 => TEXT_X + 11,
+        2 => TEXT_X + 47,
+        3 => TEXT_X + 83,
+        6 => TEXT_X + 119,
+        7 => TEXT_X + 147,
+        5 => right() - 7,
+        8 => right() - 35,
+        _ => right() - 65,
     }
 }
-fn wave(t: f32) -> (i32, i32) {
-    let start = (canvas() - compact()) / 2 + compact() - 39;
-    (
-        start + ((canvas() - 52 - start) as f32 * t).round() as i32,
-        24 + (30. * t).round() as i32,
-    )
+fn at(l: isize) -> (i32, i32) {
+    (l as i16 as i32, (l >> 16) as i16 as i32)
 }
 pub fn hit(l: isize) -> i32 {
-    let (bx, by) = wave(progress());
-    if OVER.load(Relaxed)
-        && (l as i16 as i32 - (bx - 21)).abs() <= 14
-        && ((l >> 16) as i16 as i32 - by).abs() <= 14
-    {
-        return spotify::BUTTON;
-    }
-    if lyrics_visible() {
-        let (w, height, _) = dims(progress());
-        let x = l as i16 as i32;
-        let y = (l >> 16) as i16 as i32;
-        let left = (canvas() - w) / 2 + 22;
-        if (height - 30..height - 9).contains(&y)
-            && (left..canvas() - left).contains(&x)
-            && lyrics::island_clickable()
-        {
-            return 12;
-        }
-    }
     if STEP.load(Relaxed) < STEPS * 3 / 8 {
         return 0;
     }
-    let x = l as i16 as i32;
-    let y = (l >> 16) as i16 as i32;
-    if y < 37
-        && (x - (canvas() - 65)).abs() < 14
-        && OVER.load(Relaxed)
-        && ALLOW_LYRICS.load(Relaxed)
+    let (x, y) = at(l);
+    if (y - TOP_Y).abs() <= 14 && OVER.load(Relaxed) {
+        for i in [5, 8, spotify::BUTTON] {
+            if (x - xpos(i)).abs() <= 14 {
+                return i;
+            }
+        }
+    }
+    if (36..58).contains(&y)
+        && (TEXT_X..xpos(spotify::BUTTON) - 14).contains(&x)
+        && lyrics_visible()
+        && lyrics::island_clickable()
     {
-        return 8;
+        return 12;
     }
-    if y < 40 && x > canvas() - 52 {
-        return 5;
-    }
-
-    if (y - 101).abs() <= 12 && x >= 54 && x <= canvas() - 54 && MEDIA.lock().unwrap().dur > 0 {
+    if (y - SEEK_Y).abs() <= 9
+        && (TEXT_X - 6..=right() + 6).contains(&x)
+        && MEDIA.lock().unwrap().dur > 0
+    {
         return 4;
     }
-    if (y - 144).abs() <= 23 {
-        for i in [1, 2, 3, 6, 7] {
-            if (x - xpos(i)).abs() <= 23 {
+    if (y - ROW_Y).abs() <= 20 {
+        for (i, reach) in [(1, 18), (2, 18), (3, 18), (6, 14), (7, 14)] {
+            if (x - xpos(i)).abs() < reach {
                 return i;
             }
         }
@@ -282,8 +355,8 @@ pub fn hit(l: isize) -> i32 {
     0
 }
 pub fn seek(l: isize) -> i32 {
-    let len = canvas() - 132;
-    let x = (l as i16 as i32 - 66).clamp(0, len);
+    let len = right() - TEXT_X;
+    let x = (at(l).0 - TEXT_X).clamp(0, len);
     let d = MEDIA.lock().unwrap().dur;
     (x as i64 * d / len as i64).min((d - 1).max(0)) as i32
 }
@@ -291,19 +364,21 @@ fn dim(color: u32, k: f32) -> u32 {
     let f = |x: u32| ((x & 255) as f32 * k).round() as u32;
     f(color) | (f(color >> 8) << 8) | (f(color >> 16) << 16)
 }
-unsafe fn line(dc: HDC, text: &str, x: i32, y: i32, w: i32, size: i32, bold: bool) {
-    if (profiles::game_side() != 0 || LOW.load(Relaxed)) && progress() == 0. {
-        label(
-            dc,
-            text,
-            x,
-            y,
-            w,
-            size,
-            bold,
-            if bold { WHITE } else { 0xc6c3c1 },
-            false,
-        );
+// Long text scrolls. `rest` and `open` are the space it has in the two states.
+unsafe fn line(
+    dc: HDC,
+    text: &str,
+    (x, y, w): (i32, i32, i32),
+    (rest, open): (i32, i32),
+    size: i32,
+    bold: bool,
+    color: u32,
+) {
+    if w <= 0 {
+        return;
+    }
+    if LOW.load(Relaxed) && progress() == 0. {
+        label(dc, text, x, y, w, size, bold, color, false);
         return;
     }
     let text = wide(text);
@@ -329,7 +404,7 @@ unsafe fn line(dc: HDC, text: &str, x: i32, y: i32, w: i32, size: i32, bold: boo
         GetTextExtentPoint32W(dc, text.as_ptr(), text.len() as i32 - 1, &mut metrics);
         let saved = SaveDC(dc);
         IntersectClipRect(dc, x, y, x + w, y + size + 7);
-        SetTextColor(dc, if bold { WHITE } else { 0xc6c3c1 });
+        SetTextColor(dc, color);
         // Interpolate two stable marquee positions, since the changing clip width
         // would otherwise change the scroll period on every animation frame.
         static START: OnceLock<std::time::Instant> = OnceLock::new();
@@ -344,8 +419,8 @@ unsafe fn line(dc: HDC, text: &str, x: i32, y: i32, w: i32, size: i32, bold: boo
             let u = q.min(2. * duration - q);
             ((u - 0.8) * 27.).clamp(0., overflow)
         };
-        let small = offset(compact() - 100);
-        let large = offset(canvas() - 193);
+        let small = offset(rest);
+        let large = offset(open);
         let shift = (small + (large - small) * progress()).round() as i32;
         TextOutW(dc, x - shift, y, text.as_ptr(), text.len() as i32 - 1);
         RestoreDC(dc, saved);
@@ -393,6 +468,15 @@ fn round_edges(
                 }
             }
         }
+    }
+}
+const COVER: i32 = 110;
+const COVER_MIN: i32 = 20;
+unsafe fn meter(dc: HDC, x: i32, y: i32, w: i32, percent: i32, a: f32) {
+    shape(dc, x, y - 3, w, 6, 6, dim(0x3b3b3b, a));
+    let fill = w * percent.clamp(0, 100) / 100;
+    if fill > 0 {
+        shape(dc, x, y - 3, fill, 6, 6, dim(WHITE, a));
     }
 }
 struct Surface {
@@ -457,7 +541,7 @@ impl Surface {
             bmp,
             old,
             bits,
-            album: vec![None; 27],
+            album: vec![None; (COVER - COVER_MIN + 1) as usize],
             generation: 0,
             icons: Default::default(),
         })
@@ -476,8 +560,6 @@ thread_local! {static FRAME:std::cell::RefCell<Option<Surface>>=const{std::cell:
 pub unsafe fn draw(h: HWND, dst: HDC) {
     let w = canvas();
     let t = progress();
-    let (cw, ch, d) = dims(t);
-    let x = (w - cw) / 2;
     FRAME.with(|slot| {
         let Ok(mut frame) = slot.try_borrow_mut() else {
             return;
@@ -500,11 +582,24 @@ pub unsafe fn draw(h: HWND, dst: HDC) {
         let pending = PENDING.load(Relaxed);
         let active = if pending >= 0 { pending == 1 } else { *playing };
         let hot = HOVER.load(Relaxed);
-        let lerp = |a: i32, b: i32| a + ((b - a) as f32 * t).round() as i32;
-        let left = (w - compact()) / 2;
-        let ax = lerp(left + 9, 29);
-        let ay = lerp(7, 20);
-        let size = 34 + (26. * t).round() as i32;
+        let sung = if lyrics_visible() {
+            lyrics::island_now(&m.key, m.playhead_ms())
+        } else {
+            None
+        };
+        let kind = rest(sung.is_some());
+        let animate = !h.is_null() && !LOW.load(Relaxed);
+        let (bw, bh, fade) = settle(rest_size(kind), animate);
+        if animate && fade < 1. {
+            SetTimer(h, 23, 10, None);
+        }
+        let (cw, ch, d) = dims(t, (bw, bh));
+        let x = (w - cw) / 2;
+        let left = (w - bw) / 2;
+        let small = COVER_MIN + (bh - 30) * 6 / 8;
+        let size = lerp(small, COVER, t);
+        let ax = lerp(left + (bh - small) / 2, 22, t);
+        let ay = lerp((bh - small) / 2, 14, t);
         if m.art.len() >= 320 * 320 * 4 && ART.load(Relaxed) {
             let mut info: BITMAPINFO = zeroed();
             info.bmiHeader.biSize = 40;
@@ -517,7 +612,7 @@ pub unsafe fn draw(h: HWND, dst: HDC) {
                 f.album.fill(None);
                 f.generation = version;
             }
-            let slot = &mut f.album[(size - 34) as usize];
+            let slot = &mut f.album[(size - COVER_MIN) as usize];
             if let Some(buf) = slot {
                 info.bmiHeader.biWidth = size;
                 info.bmiHeader.biHeight = -size;
@@ -578,173 +673,212 @@ pub unsafe fn draw(h: HWND, dst: HDC) {
                 true,
             );
         }
-        let (bx, by) = wave(t);
-        let show_logo = OVER.load(Relaxed);
-        if show_logo {
-            spotify::logo(dc, bx - 21, by, hot == spotify::BUTTON);
-        }
-        for i in 0..6 {
-            let level = if active && !web::active() && audio::LIVE.load(Relaxed) {
-                audio::BARS[i as usize].load(Relaxed) as f32 / 100.
-            } else {
-                0.
-            };
-            let bar = 4 + (level * 23.).round() as i32;
-            shape(
-                dc,
-                bx + i * 5,
-                by - bar / 2,
-                3,
-                bar,
-                3,
-                dim(accent, 0.8 + level * 0.2),
-            );
-        }
-        let tx = lerp(left + 51, 103);
-        let tw = bx - tx - if show_logo { 38 } else { 10 };
-        let ty = 6 + (20. * t).round() as i32;
-        line(dc, title, tx, ty, tw, 15, true);
-        let notice = audio::notice();
-        line(
-            dc,
-            notice.as_deref().unwrap_or(artist),
-            tx,
-            lerp(24, 49),
-            tw,
-            13,
-            false,
-        );
-        if lyrics_visible() {
-            lyrics::island_line(
-                dc,
-                &m.key,
-                m.playhead_ms(),
-                x + 22,
-                ch - 30,
-                cw - 44,
-                accent,
-            );
-        }
         let a = smooth(((t - 0.58) / 0.42).clamp(0., 1.));
-        if a > 0. {
-            let dy = ((1. - a) * 10.) as i32;
-            if OVER.load(Relaxed) {
-                if ALLOW_LYRICS.load(Relaxed) {
-                    let color = if lyrics_visible() {
-                        accent
-                    } else if hot == 8 {
-                        WHITE
-                    } else {
-                        0xb0b0b0
-                    };
-                    f.icon(w - 65, 22, 18, 8, dim(color, a), lyrics_visible());
-                }
-                f.icon(
-                    xpos(5),
-                    22,
-                    if hot == 5 { 18 } else { 16 },
-                    5,
-                    dim(0xb0b0b0, a),
-                    false,
-                );
-            }
-            let drag = DRAG.load(Relaxed);
-            let pos = if drag >= 0 {
-                drag as i64
+        // Resting content disappears early while the island opens.
+        let b = (1. - t * 2.5).clamp(0., 1.) * fade;
+        let over = OVER.load(Relaxed);
+        let level = audio::level();
+        let volume = kind == Rest::Volume;
+        let bx = lerp(left + bw - 42, right() - 28, t);
+        let by = lerp(bh / 2, TOP_Y, t);
+        let shown = (if over { 1. - a } else { 1. })
+            * if volume || (kind == Rest::Game && level.is_some()) {
+                t
             } else {
-                m.playhead_ms() / 1000
+                1.
             };
-            let time = |n: i64| format!("{}:{:02}", n / 60, n % 60);
-            let y = 101 + dy;
-            let len = w - 132;
-            let dx = if m.dur > 0 {
-                ((if drag >= 0 {
-                    pos * 1000
+        if shown > 0. {
+            for i in 0..6 {
+                let level = if active && !web::active() && audio::LIVE.load(Relaxed) {
+                    audio::BARS[i as usize].load(Relaxed) as f32 / 100.
                 } else {
-                    m.playhead_ms()
-                }) * len as i64
-                    / (m.dur * 1000))
-                    .clamp(0, len as i64) as i32
-            } else {
-                0
-            };
-            label(
-                dc,
-                &time(pos),
-                20,
-                y - 9,
-                42,
-                13,
-                true,
-                dim(0xb9b7b5, a),
-                true,
-            );
-            label(
-                dc,
-                &format!("−{}", time((m.dur - pos).max(0))),
-                w - 65,
-                y - 9,
-                52,
-                13,
-                true,
-                dim(0xb9b7b5, a),
-                true,
-            );
-            shape(dc, 66, y - 2, len, 5, 5, dim(0x373737, a));
-            if dx > 0 {
+                    0.
+                };
+                let bar = 4 + (level * (14. + 6. * t)).round() as i32;
                 shape(
                     dc,
-                    66,
-                    y - 2,
-                    dx,
-                    5,
-                    5,
-                    dim(
-                        if hot == 4 || drag >= 0 {
-                            accent
-                        } else {
-                            0xededed
-                        },
-                        a,
-                    ),
-                )
+                    bx + i * 5,
+                    by - bar / 2,
+                    3,
+                    bar,
+                    3,
+                    dim(accent, (0.8 + level * 0.2) * shown),
+                );
             }
-            if hot == 4 || drag >= 0 {
-                shape(dc, 60 + dx, y - 6, 12, 12, 12, dim(WHITE, a));
+        }
+        let rest_w = bw - 94;
+        let open_w = right() - TEXT_X - if over { 88 } else { 38 };
+        let ty = lerp((bh - 20) / 2, 15, t);
+        let tx = lerp(left + 42, TEXT_X, t);
+        let tw = lerp(rest_w, open_w, t);
+        if kind == Rest::Title || t > 0. {
+            let k = if kind == Rest::Title { fade.max(t) } else { t };
+            line(
+                dc,
+                title,
+                (tx, ty, tw),
+                (rest_w, open_w),
+                14 + (3. * t).round() as i32,
+                true,
+                dim(WHITE, k),
+            );
+        }
+        if b > 0. {
+            match (kind, &sung) {
+                (Rest::Lyric, Some((text, k))) => lyrics::island_line(
+                    dc,
+                    (text, *k),
+                    (left + 42, ty, rest_w),
+                    dim(WHITE, b),
+                    true,
+                ),
+                (Rest::Volume, _) => {
+                    if let Some(v) = level {
+                        meter(dc, left + 44, bh / 2, bw - 104, v, b);
+                        label_right(
+                            dc,
+                            &format!("{v}%"),
+                            left + bw - 14,
+                            ty + 1,
+                            13,
+                            dim(WHITE, b),
+                        );
+                    } else if let Some(text) = audio::notice() {
+                        label(
+                            dc,
+                            &text,
+                            left + 38,
+                            ty,
+                            bw - 52,
+                            14,
+                            true,
+                            dim(WHITE, b),
+                            true,
+                        );
+                    }
+                }
+                (Rest::Game, _) => {
+                    if let Some(v) = level {
+                        label_right(
+                            dc,
+                            &format!("{v}%"),
+                            left + bw - 12,
+                            ty + 2,
+                            12,
+                            dim(WHITE, b),
+                        );
+                    }
+                }
+                _ => (),
             }
+        }
+        if a > 0. {
+            let dy = ((1. - a) * 8.) as i32;
+            let soft = dim(0xb3b4a9, a);
+            if let Some(v) = level {
+                meter(dc, TEXT_X, 46, open_w - 46, v, a);
+                label_right(dc, &format!("{v}%"), TEXT_X + open_w, 38, 13, dim(WHITE, a));
+            } else if let Some(text) = audio::notice() {
+                label(dc, &text, TEXT_X, 37, open_w, 14, false, soft, false);
+            } else if hot == 8 && lyrics_visible() && sung.is_none() {
+                label(
+                    dc,
+                    lyrics::island_note(),
+                    TEXT_X,
+                    37,
+                    open_w,
+                    14,
+                    false,
+                    soft,
+                    false,
+                );
+            } else if let Some((text, k)) = &sung {
+                lyrics::island_line(dc, (text, *k), (TEXT_X, 37, open_w), dim(accent, a), false);
+            } else {
+                line(
+                    dc,
+                    artist,
+                    (TEXT_X, 37, open_w),
+                    (open_w, open_w),
+                    14,
+                    false,
+                    soft,
+                );
+            }
+            if over {
+                if a > 0.5 {
+                    spotify::logo(dc, xpos(spotify::BUTTON), TOP_Y, hot == spotify::BUTTON);
+                }
+                let on = lyrics_visible();
+                let color = if on {
+                    accent
+                } else if hot == 8 {
+                    WHITE
+                } else {
+                    0xb0b0b0
+                };
+                f.icon(xpos(8), TOP_Y, 18, 8, dim(color, a), on);
+                let color = if hot == 5 { WHITE } else { 0xb0b0b0 };
+                f.icon(xpos(5), TOP_Y, 16, 5, dim(color, a), false);
+            }
+            let drag = DRAG.load(Relaxed);
+            let ms = if drag >= 0 {
+                drag as i64 * 1000
+            } else {
+                m.playhead_ms()
+            };
+            let len = right() - TEXT_X;
+            let y = SEEK_Y + dy;
+            let hover = hot == 4 || drag >= 0;
+            shape(dc, TEXT_X, y - 2, len, 4, 4, dim(0x3b3b3b, a));
+            if m.dur > 0 {
+                let dx = (ms * len as i64 / (m.dur * 1000)).clamp(0, len as i64) as i32;
+                if dx > 0 {
+                    let color = if hover { accent } else { 0xededed };
+                    shape(dc, TEXT_X, y - 2, dx, 4, 4, dim(color, a));
+                }
+                if hover {
+                    shape(dc, TEXT_X + dx - 6, y - 6, 12, 12, 12, dim(WHITE, a));
+                }
+            }
+            label_right(
+                dc,
+                &clock(ms / 1000, m.dur),
+                right(),
+                ROW_Y + dy - 9,
+                12,
+                soft,
+            );
             for i in [1, 2, 3, 6, 7] {
-                let cx = xpos(i);
-                let cy = 144 + dy;
                 let state = match i {
                     6 => lyrics::SHUFFLE.load(Relaxed),
                     7 => lyrics::REPEAT.load(Relaxed),
-
                     _ => 0,
                 };
-                let c = if state < 0 {
+                let color = if state < 0 {
                     0x515151
                 } else if state > 0 {
                     accent
                 } else if i < 4 || hot == i {
                     WHITE
                 } else {
-                    0xaaa9a8
+                    0x9ea093
                 };
-                let sz = match i {
-                    2 => 42,
-                    1 | 3 => 26,
-                    _ => 22,
-                } + if i == hot { 3 } else { 0 };
+                let size = match i {
+                    2 => 30,
+                    1 | 3 => 22,
+                    _ => 18,
+                } + if i == hot { 2 } else { 0 };
                 f.icon(
-                    cx,
-                    cy,
-                    sz,
-                    i,
-                    dim(c, a),
+                    xpos(i),
+                    ROW_Y + dy,
+                    size,
+                    if i == 2 { 12 } else { i },
+                    dim(color, a),
                     if i == 2 { active } else { state == 1 },
                 );
                 if state > 0 {
-                    shape(dc, cx - 2, cy + 15, 4, 4, 4, dim(accent, a));
+                    shape(dc, xpos(i) - 2, ROW_Y + dy + 13, 4, 4, 4, dim(accent, a));
                 }
             }
         }
@@ -752,7 +886,8 @@ pub unsafe fn draw(h: HWND, dst: HDC) {
         drop(guard);
         GdiFlush();
         let pixels = std::slice::from_raw_parts_mut(bits as *mut [u8; 4], (w * 228) as usize);
-        round_edges(pixels, w, ax, ay, size, size, 6. + 5.5 * t, false);
+        let r = 8. + (38 - bh) as f32 / 4.;
+        round_edges(pixels, w, ax, ay, size, size, r + (18. - r) * t, false);
         round_edges(pixels, w, x, 0, cw, ch, d as f32 / 2., true);
         let blend = BLENDFUNCTION {
             BlendOp: 0,
@@ -780,14 +915,49 @@ pub unsafe fn draw(h: HWND, dst: HDC) {
 }
 #[test]
 fn animation_never_reverses() {
-    let mut prev = dims(0.);
-    for step in 1..=STEPS {
-        let t = ease(step as f32 / STEPS as f32);
-        let next = dims(t);
-        assert!(t <= 1. && next.0 >= prev.0 && next.1 >= prev.1 && next.2 >= prev.2);
-        prev = next;
+    for kind in [
+        Rest::Title,
+        Rest::Lyric,
+        Rest::Cover,
+        Rest::Volume,
+        Rest::Game,
+    ] {
+        let base = rest_size(kind);
+        let mut prev = dims(0., base);
+        assert_eq!((prev.0, prev.1), base);
+        for step in 1..=STEPS {
+            let t = ease(step as f32 / STEPS as f32);
+            let next = dims(t, base);
+            assert!(t <= 1. && next.0 >= prev.0 && next.1 >= prev.1 && next.2 >= prev.2);
+            prev = next;
+        }
+        assert_eq!(prev, dims(1., base));
     }
-    assert_eq!(prev, dims(1.));
+}
+#[test]
+fn resting_sizes_slide() {
+    let m = Morph {
+        start: std::time::Instant::now(),
+        from: (212., 38.),
+        to: (388, 38),
+    };
+    let mut last = m.at(0.);
+    assert_eq!(last, (212., 38., 0.));
+    for ms in (0..=220).step_by(10) {
+        let v = m.at(ms as f32);
+        assert!(v.0 >= last.0 && v.2 >= last.2);
+        last = v;
+    }
+    assert_eq!(last, (388., 38., 1.));
+}
+#[test]
+fn resting_content() {
+    let view = VIEW.swap(1, Relaxed);
+    assert_eq!(rest(true), Rest::Lyric);
+    assert_eq!(rest(false), Rest::Title);
+    VIEW.store(2, Relaxed);
+    assert_eq!(rest(true), Rest::Cover);
+    VIEW.store(view, Relaxed);
 }
 #[test]
 fn soft_edges() {
@@ -805,20 +975,58 @@ fn soft_edges() {
 fn sizes() {
     for n in [220, 280, 340, 400] {
         SIZE.store(n, Relaxed);
-        assert!(compact() < width());
-        assert!(dims(1.).0 < canvas());
-        assert_eq!(dims(0.).1, 48);
-        assert_eq!(dims(1.).1, 184);
+        assert!(rest_size(Rest::Title).0 < width());
+        assert!(rest_size(Rest::Lyric).0 <= width());
+        let open = dims(1., rest_size(Rest::Title));
+        assert!(open.0 < canvas());
+        assert_eq!(open.1, OPEN_H);
+        assert!(xpos(7) + 14 + 60 < right());
     }
 }
 
+#[cfg(test)]
+pub fn sample_art() -> Vec<u8> {
+    let mut art = vec![0u8; 320 * 320 * 4];
+    for (i, p) in art.chunks_mut(4).enumerate() {
+        let (x, y) = ((i % 320) as i32, (i / 320) as i32);
+        let sun = (x - 200).pow(2) + (y - 130).pow(2) < 70 * 70;
+        let glint = y > 200 && y / 12 % 2 == 0 && (x - 200).abs() < 290 - y;
+        p[..3].copy_from_slice(if y < 180 && sun || glint {
+            &[90, 166, 242]
+        } else if y >= 180 {
+            &[115, 110, 44]
+        } else {
+            &[59, 52, 18]
+        });
+    }
+    art
+}
 #[cfg(test)]
 #[test]
 #[ignore]
 fn duet_render() {
     unsafe {
         SIZE.store(220, Relaxed);
-        *NOW.lock().unwrap() = Some(("SURF".into(), "Murda, Motive".into(), true));
+        let island = ISLAND.swap(true, Relaxed);
+        let art = sample_art();
+        let previous = std::mem::replace(
+            &mut *MEDIA.lock().unwrap(),
+            Media {
+                key: "k / a".into(),
+                bg: glow::Backdrop::sample(&art),
+                art,
+                time_ms: 85_000,
+                dur: 203,
+                ..Default::default()
+            },
+        );
+        ART_VERSION.fetch_add(1, Relaxed);
+        lyrics::sample("k / a", 84_000, "Işıklar suya iner");
+        lyrics::SHUFFLE.store(0, Relaxed);
+        lyrics::REPEAT.store(1, Relaxed);
+        for (b, v) in audio::BARS.iter().zip([30, 70, 100, 55, 85, 25]) {
+            b.store(v, Relaxed);
+        }
         let screen = GetDC(nil());
         let dc = CreateCompatibleDC(screen);
         let w = canvas();
@@ -832,64 +1040,75 @@ fn duet_render() {
         let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, nil(), 0);
         assert!(!bmp.is_null());
         let old = SelectObject(dc, bmp);
-        for step in [0, 16] {
-            STEP.store(step * STEPS / 16, Relaxed);
+        let long = "Çok Uzun Bir Şarkı Adı Böyle Görünür";
+        for (name, title, view, step, over, notice) in [
+            ("rest", "Son Vapur", 0, 0, false, -1),
+            ("long", long, 0, 0, false, -1),
+            ("lyric", "Son Vapur", 1, 0, false, -1),
+            ("cover", "Son Vapur", 2, 0, false, -1),
+            ("volume", "Son Vapur", 0, 0, false, 64),
+            ("notice", "Son Vapur", 0, 0, false, -3),
+            ("mid", "Son Vapur", 0, 500, true, -1),
+            ("open", "Son Vapur", 0, STEPS, false, -1),
+            ("hover", long, 0, STEPS, true, -1),
+            ("openlyric", "Son Vapur", 1, STEPS, true, -1),
+            ("openvolume", "Son Vapur", 0, STEPS, true, 64),
+        ] {
+            *NOW.lock().unwrap() = Some((title.into(), "Deniz Ay".into(), true));
+            VIEW.store(view, Relaxed);
+            STEP.store(step, Relaxed);
+            OVER.store(over, Relaxed);
+            audio::NOTICE.store(notice, Relaxed);
             draw(nil(), dc);
             GdiFlush();
             let bytes = std::slice::from_raw_parts(bits as *const u8, (w * 228 * 4) as usize);
             if let Ok(dir) = std::env::var("KIP_PREVIEW") {
-                std::fs::write(format!("{dir}/duet{step}.bgra"), bytes).unwrap();
+                std::fs::write(format!("{dir}/island-{name}.bgra"), bytes).unwrap();
             }
-            assert!(bytes.iter().filter(|x| **x > 170).count() > 100);
+            assert!(bytes.iter().filter(|x| **x > 170).count() > 100, "{name}");
         }
         SelectObject(dc, old);
         DeleteObject(bmp);
         DeleteDC(dc);
         ReleaseDC(nil(), screen);
         *NOW.lock().unwrap() = None;
+        *MEDIA.lock().unwrap() = previous;
+        ISLAND.store(island, Relaxed);
+        VIEW.store(0, Relaxed);
         STEP.store(0, Relaxed);
+        OVER.store(false, Relaxed);
+        audio::NOTICE.store(-1, Relaxed);
     }
 }
-
 #[test]
-#[ignore]
-fn spotify_target() {
-    STEP.store(STEPS, Relaxed);
+fn open_targets() {
+    let over = OVER.swap(true, Relaxed);
+    let island = ISLAND.swap(true, Relaxed);
+    let step = STEP.swap(STEPS, Relaxed);
+    let old = std::mem::replace(&mut MEDIA.lock().unwrap().dur, 100);
     for size in [220, 280, 340, 400] {
         SIZE.store(size, Relaxed);
-        for step in 0..=STEPS {
-            STEP.store(step, Relaxed);
-            let (bx, by) = wave(progress());
-            let point = ((by << 16) + bx - 21) as isize;
-            OVER.store(false, Relaxed);
-            assert_ne!(hit(point), spotify::BUTTON);
-            OVER.store(true, Relaxed);
-            assert_eq!(hit(point), spotify::BUTTON);
-            OVER.store(false, Relaxed);
+        let point = |x: i32, y: i32| ((y << 16) | x) as isize;
+        for i in [5, 8, spotify::BUTTON] {
+            assert_eq!(hit(point(xpos(i), TOP_Y)), i);
         }
         for i in [1, 2, 3, 6, 7] {
-            assert_eq!(hit(((144 << 16) + xpos(i)) as isize), i);
+            assert_eq!(hit(point(xpos(i), ROW_Y)), i);
         }
+        assert_eq!(hit(point(TEXT_X + 40, SEEK_Y)), 4);
+        assert_eq!(seek(point(TEXT_X, SEEK_Y)), 0);
+        assert_eq!(seek(point((TEXT_X + right()) / 2, SEEK_Y)), 50);
+        assert_eq!(seek(point(right(), SEEK_Y)), 99);
     }
+    OVER.store(false, Relaxed);
+    assert_eq!(hit(((TOP_Y << 16) | xpos(5)) as isize), 0);
     STEP.store(0, Relaxed);
-}
-
-#[test]
-fn island_toggle() {
-    let prev = ISLAND.swap(true, Relaxed);
-    let over = OVER.swap(true, Relaxed);
-    let step = STEP.swap(STEPS, Relaxed);
-    assert!(!lyrics_visible());
-    assert_eq!(hit(((22 << 16) + canvas() - 65) as isize), 8);
-    PIN.store(true, Relaxed);
-    assert_eq!(dims(0.).1, 78);
-    assert_eq!(dims(1.).1, 214);
-    PIN.store(false, Relaxed);
+    assert_eq!(hit(((ROW_Y << 16) | xpos(2)) as isize), 0);
+    MEDIA.lock().unwrap().dur = old;
     STEP.store(step, Relaxed);
+    ISLAND.store(island, Relaxed);
     OVER.store(over, Relaxed);
-    ISLAND.store(prev, Relaxed);
 }
-
 #[test]
 #[ignore]
 fn frame_bench() {
@@ -994,6 +1213,27 @@ fn layered_hover_cycles() {
             }
             assert_eq!(STEP.load(Relaxed), if small { 0 } else { STEPS });
             worst = worst.max(start.elapsed().as_millis());
+        }
+        // The resting island must also reach its new size when the content changes.
+        TARGET.store(0, Relaxed);
+        STEP.store(0, Relaxed);
+        for (view, size) in [(2, 84), (0, rest_size(Rest::Title).0)] {
+            VIEW.store(view, Relaxed);
+            draw(h, dc);
+            assert!(morphing());
+            let start = std::time::Instant::now();
+            while morphing() {
+                let mut msg = zeroed();
+                if PeekMessageW(&mut msg, h, WM_TIMER, WM_TIMER, PM_REMOVE) != 0 && msg.wParam == 23
+                {
+                    tick(h);
+                    draw(h, dc);
+                } else {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert!(start.elapsed().as_secs() < 3);
+            }
+            assert_eq!(settle((size, 38), true), (size, 38, 1.));
         }
         println!("Layered window: 12 transitions, {frames} frames, slowest {worst} ms");
         ReleaseDC(h, dc);

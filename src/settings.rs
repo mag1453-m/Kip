@@ -93,16 +93,26 @@ fn normalize(s: &str) -> String {
 }
 static PAGE: AtomicI32 = AtomicI32::new(0);
 const NAV_Y: i32 = 88;
-const NAV_STEP: i32 = 51;
-fn names() -> [&'static str; 7] {
+const NAV_STEP: i32 = 46;
+const PAGES: i32 = 5;
+fn names() -> [&'static str; PAGES as usize] {
     [
         pick("Dynamic Island", "Dinamik Ada"),
         pick("Player", "Oynatıcı"),
         pick("Audio & lyrics", "Ses ve sözler"),
         pick("Gaming", "Oyun"),
-        pick("Shortcuts", "Kısayollar"),
         pick("System", "Sistem"),
-        pick("Updates", "Güncellemeler"),
+    ]
+}
+// What the island shows at rest. Tiles 140 to 142 match island::VIEW.
+const TILE_GAP: i32 = 12;
+const TILE_W: i32 = (END - L - 2 * TILE_GAP) / 3;
+const TILE_H: i32 = 84;
+fn views() -> [&'static str; 3] {
+    [
+        pick("Track title", "Şarkı adı"),
+        pick("Lyrics", "Şarkı sözü"),
+        pick("Cover only", "Sadece kapak"),
     ]
 }
 fn layout() -> Layout {
@@ -111,13 +121,18 @@ fn layout() -> Layout {
     let pages = names();
     let mut rows = vec![];
     let mut y = TOP;
-    if q.is_empty() && current == 0 {
+    let tiles = pick("Dynamic Island view", "Dinamik Ada görünümü");
+    if if q.is_empty() {
+        current == 0
+    } else {
+        normalize(tiles).contains(&q) || views().iter().any(|v| normalize(v).contains(&q))
+    } {
         rows.push(Row {
             id: -2,
             name: "",
             y,
         });
-        y += 133;
+        y += TILE_H + 48;
     }
     let mut section = |page: i32, title: &'static str, opts: &[(i32, &'static str)]| {
         if q.is_empty() && page != current {
@@ -151,31 +166,17 @@ fn layout() -> Layout {
         0,
         pick("Island behavior", "Ada davranışı"),
         &[
-            (100, pick("Enable Dynamic Island", "Dinamik Ada’yı aç")),
+            (100, pick("Show Dynamic Island", "Dinamik Ada’yı göster")),
+            (107, pick("Grow on track change", "Şarkı değişince büyüsün")),
+            (106, pick("Sound wave", "Ses dalgası")),
             (
-                107,
-                pick("Expand on track change", "Şarkı değişince genişlet"),
-            ),
-            (
-                106,
-                pick("Show live waveform", "Canlı ses dalgasını göster"),
-            ),
-            (
-                108,
-                pick("Show lyrics in the island", "Adada şarkı sözlerini göster"),
+                116,
+                pick(
+                    "Only show on track change",
+                    "Yalnızca şarkı değişince görünsün",
+                ),
             ),
         ],
-    );
-    section(
-        0,
-        pick("Visibility", "Görünürlük"),
-        &[(
-            116,
-            pick(
-                "Only show for 4 s on track change",
-                "Şarkı değişince 4 saniye göster",
-            ),
-        )],
     );
     section(
         1,
@@ -281,23 +282,6 @@ fn layout() -> Layout {
     }
     section(
         4,
-        pick("Playback", "Oynatma"),
-        &[
-            (60, pick("Previous track", "Önceki şarkı")),
-            (61, pick("Play / pause", "Oynat / duraklat")),
-            (62, pick("Next track", "Sonraki şarkı")),
-        ],
-    );
-    section(
-        4,
-        pick("Volume", "Ses seviyesi"),
-        &[
-            (63, pick("Volume down", "Sesi azalt")),
-            (64, pick("Volume up", "Sesi artır")),
-        ],
-    );
-    section(
-        5,
         pick("General", "Genel"),
         &[
             (80, pick("App language", "Uygulama dili")),
@@ -308,7 +292,7 @@ fn layout() -> Layout {
         ],
     );
     section(
-        5,
+        4,
         pick("Startup and exit", "Başlangıç ve çıkış"),
         &[
             (109, pick("Launch with Spotify", "Spotify ile başlat")),
@@ -317,15 +301,22 @@ fn layout() -> Layout {
         ],
     );
     section(
-        6,
-        pick("Installed version", "Kurulu sürüm"),
-        &[(89, concat!("Kip   ", env!("CARGO_PKG_VERSION")))],
+        4,
+        pick("Shortcuts", "Kısayollar"),
+        &[
+            (60, pick("Previous track", "Önceki şarkı")),
+            (61, pick("Play / pause", "Oynat / duraklat")),
+            (62, pick("Next track", "Sonraki şarkı")),
+            (63, pick("Volume down", "Sesi azalt")),
+            (64, pick("Volume up", "Sesi artır")),
+        ],
     );
     section(
-        6,
-        pick("GitHub Releases", "GitHub Releases"),
+        4,
+        pick("Updates", "Güncellemeler"),
         &[
-            (119, pick("Automatic updates", "Otomatik güncellemeler")),
+            (89, concat!("Kip   ", env!("CARGO_PKG_VERSION"))),
+            (108, pick("Automatic updates", "Otomatik güncellemeler")),
             (88, updates::status()),
         ],
     );
@@ -339,157 +330,101 @@ unsafe fn sidebar(dc: HDC, hot: i32) {
     shape(dc, 0, 0, 200, H, 0, 0x0b0b0b);
     DrawIconEx(dc, 22, 23, app_logo(), 34, 34, 0, nil(), DI_NORMAL);
     label(dc, "Kip", 67, 21, 115, 26, true, WHITE, false);
-    let icons = [
-        "\u{e91b}", "\u{e768}", "\u{e767}", "\u{e7fc}", "\u{e765}", "\u{e713}", "\u{e895}",
-    ];
     for (i, name) in names().iter().enumerate() {
         let y = NAV_Y + i as i32 * NAV_STEP;
         let active = PAGE.load(Relaxed) == i as i32;
         let hover = hot == 130 + i as i32;
         if active || hover {
-            shape(
-                dc,
-                12,
-                y,
-                176,
-                43,
-                14,
-                if active { 0x262626 } else { 0x191919 },
-            );
+            let fill = if active { 0x262626 } else { 0x191919 };
+            shape(dc, 12, y, 176, 40, 18, fill);
         }
-        let c = if active {
-            SPOT
-        } else if hover {
-            WHITE
-        } else {
-            TEXT
-        };
-        if i == 0 {
-            shape(dc, 25, y + 15, 24, 13, 13, c);
-            shape(
-                dc,
-                27,
-                y + 17,
-                20,
-                9,
-                9,
-                if active {
-                    0x262626
-                } else if hover {
-                    0x191919
-                } else {
-                    0x0b0b0b
-                },
-            );
-            shape(dc, 30, y + 19, 5, 5, 5, c);
-        } else {
-            glyph(dc, icons[i], 24, y + 12, c);
-        }
-        label(
-            dc,
-            name,
-            60,
-            y + 12,
-            128,
-            15,
-            active,
-            if active || hover { WHITE } else { TEXT },
-            false,
-        );
+        let color = if active || hover { WHITE } else { TEXT };
+        label(dc, name, 26, y + 10, 156, 15, active, color, false);
     }
 }
-unsafe fn preview(dc: HDC, y: i32) {
-    let mid = (L + END) / 2;
-    let saved = SaveDC(dc);
-    let region = CreateRoundRectRgn(L, y + 3, END + 1, y + 120, 24, 24);
-    ExtSelectClipRgn(dc, region, RGN_AND);
-    DeleteObject(region);
+unsafe fn tiles(dc: HDC, y: i32, hot: i32) {
     let m = MEDIA.lock().unwrap();
-    let a = if THEME.load(Relaxed) {
-        prefs::accent(&m)
-    } else {
-        SPOT
-    };
-    for i in 0..117 {
-        let v = 1. - ((i as f32 - 56.) / 72.).powi(2);
-        shape(
-            dc,
-            L,
-            y + 3 + i,
-            END - L,
-            1,
-            0,
-            mix(0x191919, a, 0.06 + v * 0.14),
-        );
-    }
-    for i in 0..86 {
-        let height =
-            (6. + (i as f32 * 0.43).sin().abs() * 32. + (i as f32 * 1.3).sin().abs() * 13.) as i32;
-        for dir in [-1, 1] {
-            let x = mid + dir * (158 + i * 6);
-            if x > L && x < END - 3 {
+    let accent = prefs::accent(&m);
+    let title = m.key.rsplit_once(" / ").map_or("Kip", |v| v.0);
+    for (i, name) in views().iter().enumerate() {
+        let x = L + i as i32 * (TILE_W + TILE_GAP);
+        let on = island::VIEW.load(Relaxed) == i as i32;
+        let hover = hot == 140 + i as i32;
+        if on {
+            shape(dc, x - 3, y + 1, TILE_W + 6, TILE_H + 6, 30, SPOT);
+            shape(dc, x - 1, y + 3, TILE_W + 2, TILE_H + 2, 26, BG_SETTINGS);
+        }
+        let fill = if hover { 0x57503f } else { 0x4d4936 };
+        shape(dc, x, y + 4, TILE_W, TILE_H, 24, fill);
+        // A small island, drawn like the real one.
+        let w = [96, 124, 54][i];
+        let left = x + (TILE_W - w) / 2;
+        let top = y + 14;
+        shape(dc, left, top, w, 24, 24, 0x0b0b0a);
+        if ART.load(Relaxed) && m.art.len() >= 320 * 320 * 4 {
+            let mut b: BITMAPINFO = zeroed();
+            b.bmiHeader.biSize = 40;
+            b.bmiHeader.biWidth = 320;
+            b.bmiHeader.biHeight = -320;
+            b.bmiHeader.biBitCount = 32;
+            b.bmiHeader.biPlanes = 1;
+            let clip = SaveDC(dc);
+            let r = CreateRoundRectRgn(left + 4, top + 4, left + 21, top + 21, 6, 6);
+            ExtSelectClipRgn(dc, r, RGN_AND);
+            DeleteObject(r);
+            SetStretchBltMode(dc, HALFTONE);
+            StretchDIBits(
+                dc,
+                left + 4,
+                top + 4,
+                16,
+                16,
+                0,
+                0,
+                320,
+                320,
+                m.art.as_ptr().cast(),
+                &b,
+                DIB_RGB_COLORS,
+                SRCCOPY,
+            );
+            RestoreDC(dc, clip);
+        } else {
+            DrawIconEx(
+                dc,
+                left + 4,
+                top + 4,
+                app_logo(),
+                16,
+                16,
+                0,
+                nil(),
+                DI_NORMAL,
+            );
+        }
+        if i == 2 {
+            for (k, h) in [5, 11, 14, 8].iter().enumerate() {
                 shape(
                     dc,
-                    x,
-                    y + 61 - height / 2,
-                    3,
-                    height,
-                    3,
-                    mix(0x202020, a, 0.42),
+                    left + 29 + 4 * k as i32,
+                    top + 12 - h / 2,
+                    2,
+                    *h,
+                    2,
+                    accent,
                 );
             }
+        } else {
+            let text = if i == 0 {
+                title
+            } else {
+                pick("Lights on the water", "Işıklar suya iner")
+            };
+            label(dc, text, left + 25, top + 5, w - 33, 11, true, WHITE, false);
         }
+        let color = if on || hover { WHITE } else { TEXT };
+        label(dc, name, x, y + TILE_H + 13, TILE_W, 15, on, color, true);
     }
-    shape(dc, mid - 147, y + 31, 294, 62, 62, 0x030303);
-    let (title, artist) = m.key.rsplit_once(" / ").unwrap_or(("Kip", "Spotify"));
-    if ART.load(Relaxed) && m.art.len() >= 320 * 320 * 4 {
-        let mut b: BITMAPINFO = zeroed();
-        b.bmiHeader.biSize = 40;
-        b.bmiHeader.biWidth = 320;
-        b.bmiHeader.biHeight = -320;
-        b.bmiHeader.biBitCount = 32;
-        b.bmiHeader.biPlanes = 1;
-        let clip = SaveDC(dc);
-        let r = CreateRoundRectRgn(mid - 134, y + 41, mid - 91, y + 84, 13, 13);
-        ExtSelectClipRgn(dc, r, RGN_AND);
-        DeleteObject(r);
-        SetStretchBltMode(dc, HALFTONE);
-        StretchDIBits(
-            dc,
-            mid - 134,
-            y + 41,
-            42,
-            42,
-            0,
-            0,
-            320,
-            320,
-            m.art.as_ptr().cast(),
-            &b,
-            DIB_RGB_COLORS,
-            SRCCOPY,
-        );
-        RestoreDC(dc, clip);
-    } else {
-        DrawIconEx(
-            dc,
-            mid - 134,
-            y + 41,
-            app_logo(),
-            42,
-            42,
-            0,
-            nil(),
-            DI_NORMAL,
-        );
-    }
-    label(dc, title, mid - 80, y + 41, 177, 16, true, WHITE, false);
-    label(dc, artist, mid - 80, y + 63, 177, 14, false, TEXT, false);
-    for (i, n) in [9, 19, 27, 15, 22, 10].iter().enumerate() {
-        let h = if audio::LIVE.load(Relaxed) { *n } else { 4 };
-        shape(dc, mid + 100 + i as i32 * 5, y + 62 - h / 2, 3, h, 3, a);
-    }
-    RestoreDC(dc, saved);
 }
 fn flag(id: i32) -> &'static AtomicBool {
     let flags = [
@@ -501,7 +436,7 @@ fn flag(id: i32) -> &'static AtomicBool {
         &audio::WHEEL,
         &audio::LIVE,
         &island::POP,
-        &island::ALLOW_LYRICS,
+        &updates::ENABLED,
         &START,
         &install::LOGIN,
         &EXIT,
@@ -512,7 +447,6 @@ fn flag(id: i32) -> &'static AtomicBool {
         &AUTO,
         &FPS,
         &display::STREAM,
-        &updates::ENABLED,
     ];
     flags[(id - 100) as usize]
 }
@@ -590,7 +524,7 @@ impl Layout {
             }
             return 84;
         }
-        if (12..188).contains(&x) && (NAV_Y..NAV_Y + NAV_STEP * 7).contains(&y) {
+        if (12..188).contains(&x) && (NAV_Y..NAV_Y + NAV_STEP * PAGES).contains(&y) {
             return 130 + (y - NAV_Y) / NAV_STEP;
         }
         if y < TOP {
@@ -621,6 +555,9 @@ impl Layout {
         }
         let sy = y + self.offset();
         for r in &self.rows {
+            if r.id == -2 && (r.y..r.y + TILE_H + 36).contains(&sy) {
+                return 140 + ((x - L) / (TILE_W + TILE_GAP)).min(2);
+            }
             if r.id < 0 || r.id == 89 || !(r.y..r.y + 48).contains(&sy) {
                 continue;
             }
@@ -636,7 +573,7 @@ impl Layout {
     }
 }
 static SWITCH: Mutex<Option<(i32, std::time::Instant)>> = Mutex::new(None);
-fn mix(a: u32, b: u32, t: f32) -> u32 {
+pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     let channel = |n: u32| {
         let a = ((a >> n) & 255) as f32;
         let b = ((b >> n) & 255) as f32;
@@ -723,34 +660,34 @@ unsafe fn switch(dc: HDC, id: i32, y: i32, on: bool) {
         }
     }
     let bg = BG_SETTINGS;
-    let track = mix(0x727272, SPOT, t);
-    let knob = 0x000000;
-    let mut pixels = [0u32; 32 * 16];
+    let track = mix(0x4e504a, SPOT, t);
+    let knob = 0xffffff;
+    let mut pixels = [0u32; 42 * 24];
     for (i, pixel) in pixels.iter_mut().enumerate() {
-        let x = (i % 32) as f32 + 0.5;
-        let dy = (i / 32) as f32 - 7.5;
+        let x = (i % 42) as f32 + 0.5;
+        let dy = (i / 42) as f32 - 11.5;
         let coverage =
             |cx: f32, r: f32| (r + 0.5 - ((x - cx).powi(2) + dy * dy).sqrt()).clamp(0., 1.);
-        let fill = mix(bg, track, coverage(x.clamp(8., 24.), 8.));
-        let c = mix(fill, knob, coverage(8. + 16. * t, 6.));
+        let fill = mix(bg, track, coverage(x.clamp(12., 30.), 12.));
+        let c = mix(fill, knob, coverage(12. + 18. * t, 9.));
         *pixel = (c & 0xff00) | ((c >> 16) & 255) | ((c & 255) << 16);
     }
     let mut info: BITMAPINFO = zeroed();
     info.bmiHeader.biSize = 40;
-    info.bmiHeader.biWidth = 32;
-    info.bmiHeader.biHeight = -16;
+    info.bmiHeader.biWidth = 42;
+    info.bmiHeader.biHeight = -24;
     info.bmiHeader.biPlanes = 1;
     info.bmiHeader.biBitCount = 32;
     SetDIBitsToDevice(
         dc,
-        END - 32,
+        END - 42,
         y,
-        32,
-        16,
+        42,
+        24,
         0,
         0,
         0,
-        16,
+        24,
         pixels.as_ptr().cast(),
         &info,
         DIB_RGB_COLORS,
@@ -841,7 +778,7 @@ unsafe fn render(dc: HDC) {
         let id = row.id;
         let hover = hot == id;
         if id == -2 {
-            preview(dc, y);
+            tiles(dc, y, hot);
             continue;
         }
         if id < 0 {
@@ -850,7 +787,7 @@ unsafe fn render(dc: HDC) {
             continue;
         }
         let width = match id {
-            100..=119 => END - L - 56,
+            100..=118 => END - L - 62,
             77 => END - L - 340,
             41 => SLIDER - L - 60,
             _ => END - L - 206,
@@ -867,7 +804,7 @@ unsafe fn render(dc: HDC) {
             false,
         );
         match id {
-            100..=119 => switch(dc, id, y + 14, flag(id).load(Relaxed)),
+            100..=118 => switch(dc, id, y + 11, flag(id).load(Relaxed)),
             80 | 81 | 86 | 87 | 73..=75 => {
                 let text = if id < 80 {
                     profiles::info()
@@ -1074,7 +1011,7 @@ unsafe fn change(id: i32) {
     let main = player();
     let island = ISLAND.load(Relaxed);
     match id {
-        100..=119 => {
+        100..=118 => {
             let v = flag(id);
             let old = (START.load(Relaxed), install::LOGIN.load(Relaxed));
             v.fetch_xor(true, Relaxed);
@@ -1091,10 +1028,7 @@ unsafe fn change(id: i32) {
                     return;
                 }
             }
-            if matches!(id, 104..=108 | 112) {
-                if !island::ALLOW_LYRICS.load(Relaxed) {
-                    island::PIN.store(false, Relaxed);
-                }
+            if matches!(id, 104..=107 | 112) {
                 save();
                 InvalidateRect(main, nil(), 0);
                 return;
@@ -1261,10 +1195,11 @@ unsafe extern "system" fn events(h: HWND, msg: u32, w: usize, l: isize) -> isize
                     DestroyWindow(h);
                     return 0;
                 }
-                130..=136 => {
+                130..=134 => {
                     PAGE.store(id - 130, Relaxed);
                     reset_search();
                 }
+                140..=142 => island::view(player(), id - 140),
                 88 => updates::run(true),
                 90..=92 => {
                     profiles::CS_MODE.store(id - 90, Relaxed);
@@ -1308,10 +1243,10 @@ unsafe extern "system" fn events(h: HWND, msg: u32, w: usize, l: isize) -> isize
                 -1 if y < TOP => {
                     SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
                 }
-                100..=119 => {
+                100..=118 => {
                     *SWITCH.lock().unwrap() = Some((id, std::time::Instant::now()));
                     SetTimer(h, 72, 15, None);
-                    if id == 119 {
+                    if id == 108 {
                         if !updates::ENABLED.fetch_xor(true, Relaxed) {
                             updates::run(false);
                         }
@@ -1346,7 +1281,7 @@ static TEST_LOCK: Mutex<()> = Mutex::new(());
 fn settings_controls() {
     let _guard = TEST_LOCK.lock().unwrap();
     let mut ids = vec![];
-    for page in 0..7 {
+    for page in 0..PAGES {
         PAGE.store(page, Relaxed);
         let list = layout();
         assert_eq!(list.index(32, NAV_Y + page * NAV_STEP + 18), 130 + page);
@@ -1370,7 +1305,20 @@ fn settings_controls() {
         }
     }
     PAGE.store(0, Relaxed);
-    for id in 100..=119 {
+    scroll(0);
+    let tiles = layout();
+    let y = tiles.rows.iter().find(|r| r.id == -2).unwrap().y + 40;
+    for i in 0..3 {
+        assert_eq!(tiles.index(L + 20 + i * (TILE_W + TILE_GAP), y), 140 + i);
+    }
+    let tr = lang::TR.swap(true, Relaxed);
+    for (text, id) in [("kısayol", 60), ("güncelleme", 88), ("şarkı sözü", -2)] {
+        *QUERY.lock().unwrap() = text.into();
+        assert!(layout().rows.iter().any(|r| r.id == id), "{text}");
+    }
+    lang::TR.store(tr, Relaxed);
+    reset_search();
+    for id in 100..=118 {
         assert_eq!(ids.iter().filter(|&&v| v == id).count(), 1);
     }
     assert_eq!(normalize("IŞIK İZİ"), "işik izi");
@@ -1396,9 +1344,9 @@ fn preview_tabs() {
         let mut bits = nil();
         let bitmap = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &mut bits, nil(), 0);
         let old = SelectObject(dc, bitmap);
-        for i in 0..14 {
-            PAGE.store(i % 7, Relaxed);
-            lang::TR.store(i < 7, Relaxed);
+        for i in 0..2 * PAGES {
+            PAGE.store(i % PAGES, Relaxed);
+            lang::TR.store(i < PAGES, Relaxed);
             scroll(0);
             render(dc);
             GdiFlush();
