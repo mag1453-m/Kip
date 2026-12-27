@@ -130,10 +130,23 @@ fn remove_file(path: &Path) -> io::Result<()> {
         _ => Ok(()),
     }
 }
+// Windows may spell a folder with its short name, such as RUNNER~1. Resolve only the
+// folder, because the file itself can already be gone.
+fn spelled(path: &Path) -> String {
+    let full = path
+        .parent()
+        .and_then(|p| fs::canonicalize(p).ok())
+        .zip(path.file_name())
+        .map_or_else(|| path.to_path_buf(), |(p, name)| p.join(name));
+    let text = full.to_string_lossy().to_lowercase();
+    text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+}
+fn same_file(a: &Path, b: &Path) -> bool {
+    spelled(a) == spelled(b)
+}
 // Delete only files Kip creates. Folders go away only when nothing else is inside.
 fn remove_at(exe: &Path, ini: &Path, links: &[PathBuf], settings: bool) -> io::Result<()> {
-    let same =
-        |p: PathBuf| p.to_string_lossy().to_lowercase() == exe.to_string_lossy().to_lowercase();
+    let same = |p: PathBuf| same_file(&p, exe);
     remove_file(exe)?;
     remove_file(&exe.with_extension("old"))?;
     remove_file(&exe.with_file_name("Kip-maintenance.exe"))?;
@@ -152,7 +165,8 @@ fn remove_at(exe: &Path, ini: &Path, links: &[PathBuf], settings: bool) -> io::R
     Ok(())
 }
 fn running(home: &Path) -> Vec<u32> {
-    let prefix = format!("{}\\", home.to_string_lossy().to_lowercase());
+    let probe = spelled(&home.join("*"));
+    let prefix = probe.trim_end_matches('*');
     let mut out = vec![];
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -164,7 +178,7 @@ fn running(home: &Path) -> Vec<u32> {
         let mut more = Process32FirstW(snap, &mut e);
         while more != 0 {
             let pid = e.th32ProcessID;
-            if pid != std::process::id() && audio::process(pid).starts_with(&prefix) {
+            if pid != std::process::id() && audio::process(pid).starts_with(prefix) {
                 out.push(pid);
             }
             more = Process32NextW(snap, &mut e);
@@ -231,7 +245,7 @@ fn remove_all(settings: bool) -> io::Result<()> {
         shell_dir(CSIDL_STARTUP)?.join("Kip Player.lnk"),
     ];
     stop_running(&home());
-    let own = me.to_string_lossy().to_lowercase() == exe.to_string_lossy().to_lowercase();
+    let own = same_file(&me, &exe);
     let moved = if own { Some(step_aside(&exe)?) } else { None };
     if let Err(e) = remove_at(&exe, &config(), &links, settings) {
         // Keep the entry in Windows usable for another attempt.
@@ -364,7 +378,7 @@ fn removal_keeps_foreign_files() {
         if settings {
             fs::write(data.join("notes.txt"), b"mine").unwrap();
         }
-        let target = link_target(&links[0]);
+        let recognized = link_target(&links[0]).is_some_and(|p| same_file(&p, &exe));
         let result = remove_at(&exe, &ini, &links, settings);
         let state = (
             home.exists(),
@@ -377,7 +391,7 @@ fn removal_keeps_foreign_files() {
         );
         fs::remove_dir_all(&base).unwrap();
         result.unwrap();
-        assert_eq!(target, Some(exe));
+        assert!(recognized);
         let keep = !settings;
         assert_eq!(state, (false, keep, keep, false, false, true, settings));
     }
