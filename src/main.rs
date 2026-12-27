@@ -483,6 +483,7 @@ static OVER: AtomicBool = AtomicBool::new(false);
 static PENDING: AtomicI32 = AtomicI32::new(-1);
 static TASKBAR: OnceLock<u32> = OnceLock::new();
 const CALLBACK: u32 = WM_APP + 1;
+const QUIT: u32 = WM_APP + 62;
 unsafe extern "system" fn caption(h: HWND, data: LPARAM) -> BOOL {
     let pair = &mut *(data as *mut (String, String));
     let mut buf = [0u16; 512];
@@ -1043,6 +1044,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                 }
             }
         }
+        QUIT => {
+            DestroyWindow(h);
+        }
         m if m == WM_APP + 61 => {
             settings::show();
         }
@@ -1297,7 +1301,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
 }
 fn main() {
     unsafe {
-        if updates::before_start() || !install::ready() {
+        if install::uninstall() || updates::before_start() || !install::ready() {
             return;
         }
         let class = wide("KipSpotifyControlWindow");
@@ -1352,6 +1356,7 @@ fn main() {
         audio::start(h);
         profiles::load();
         save();
+        install::register();
         let (tx, rx) = mpsc::sync_channel(3);
         TX.set(tx).unwrap();
         let handle = h as usize;

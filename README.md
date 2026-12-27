@@ -14,6 +14,8 @@ Kip, Spotify’ı oyun veya uygulama değiştirmeden kontrol etmek için Rust il
 
 Penceredeki × düğmesi Kip’i sistem tepsisine gönderir. Saatin yanındaki Kip simgesine sol tıklayarak oynatıcıyı geri getir. Ayarlar ve çıkış için sağ tıkla.
 
+Kaldırmak için Windows Ayarlar › Uygulamalar › Yüklü uygulamalar bölümünde Kip’i bul ve Kaldır’ı seç. Ayarlarını saklayabilir veya silebilirsin.
+
 ## Özellikler
 
 | Bölüm | Denetimler |

@@ -10,6 +10,8 @@ Kip is a native Rust mini player for controlling Spotify while you play a game o
 
 Run Kip.exe on Windows 10 or 11 x64, choose your startup preferences and play a track. Hover over Dynamic Island to expand it. The close button hides Kip in the system tray. Left-click the tray icon to restore it or right-click for settings and exit.
 
+To remove Kip, open Windows Settings → Apps → Installed apps, find Kip and choose Uninstall. You can keep or delete your settings.
+
 Choose a monitor, configure global shortcuts, customize the cover and opacity, or create game profiles. Click a timed lyric to seek to its start. Streamer mode depends on the capture software, so check your preview before going live.
 
 ## Data and updates

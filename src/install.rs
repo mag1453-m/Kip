@@ -10,12 +10,14 @@ use windows::{
     Win32::{
         System::Com::{
             CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
-            COINIT_APARTMENTTHREADED,
+            COINIT_APARTMENTTHREADED, STGM_READ,
         },
-        UI::Shell::{IShellLinkW, ShellLink},
+        UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH},
     },
 };
-use windows_sys::Win32::System::{Diagnostics::ToolHelp::*, RemoteDesktop::ProcessIdToSessionId};
+use windows_sys::Win32::System::{
+    Diagnostics::ToolHelp::*, Registry::*, RemoteDesktop::ProcessIdToSessionId,
+};
 pub static LOGIN: AtomicBool = AtomicBool::new(false);
 pub fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
@@ -54,6 +56,330 @@ fn make_link(path: &Path, exe: &Path, args: &str) -> io::Result<()> {
             CoUninitialize()
         }
         result.map_err(io::Error::other)
+    }
+}
+const APP_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Kip";
+fn link_target(path: &Path) -> Option<PathBuf> {
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let result = (|| -> windows::core::Result<PathBuf> {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            let file: IPersistFile = link.cast()?;
+            file.Load(PCWSTR(wide(&path.to_string_lossy()).as_ptr()), STGM_READ)?;
+            let mut buf = [0u16; 1024];
+            link.GetPath(&mut buf, nil(), SLGP_RAWPATH.0 as u32)?;
+            let len = buf.iter().position(|v| *v == 0).unwrap_or(buf.len());
+            Ok(PathBuf::from(String::from_utf16_lossy(&buf[..len])))
+        })();
+        if init.is_ok() {
+            CoUninitialize()
+        }
+        result.ok()
+    }
+}
+fn register_at(key: &str, exe: &Path) -> io::Result<()> {
+    let path = exe.to_string_lossy();
+    let home = exe.parent().unwrap().to_string_lossy();
+    let set = |name: &str, kind: u32, data: *const std::ffi::c_void, size: usize| {
+        let code = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                wide(key).as_ptr(),
+                wide(name).as_ptr(),
+                kind,
+                data,
+                size as u32,
+            )
+        };
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(code as i32))
+        }
+    };
+    for (name, value) in [
+        ("DisplayName", "Kip"),
+        ("DisplayVersion", env!("CARGO_PKG_VERSION")),
+        ("Publisher", "Kip contributors"),
+        ("DisplayIcon", &path),
+        ("InstallLocation", &home),
+        ("URLInfoAbout", env!("CARGO_PKG_REPOSITORY")),
+        ("UninstallString", &format!("\"{path}\" --uninstall")),
+    ] {
+        let value = wide(value);
+        set(name, REG_SZ, value.as_ptr().cast(), value.len() * 2)?;
+    }
+    let size = fs::metadata(exe).map_or(0, |m| (m.len() / 1024) as u32);
+    for (name, value) in [("NoModify", 1u32), ("NoRepair", 1), ("EstimatedSize", size)] {
+        set(name, REG_DWORD, (&value as *const u32).cast(), 4)?;
+    }
+    Ok(())
+}
+pub fn register() {
+    let _ = register_at(APP_KEY, &target());
+}
+fn unregister_at(key: &str) -> io::Result<()> {
+    match unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(key).as_ptr()) } {
+        0 | ERROR_FILE_NOT_FOUND => Ok(()),
+        code => Err(io::Error::from_raw_os_error(code as i32)),
+    }
+}
+fn remove_file(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+// Delete only files Kip creates. Folders go away only when nothing else is inside.
+fn remove_at(exe: &Path, ini: &Path, links: &[PathBuf], settings: bool) -> io::Result<()> {
+    let same =
+        |p: PathBuf| p.to_string_lossy().to_lowercase() == exe.to_string_lossy().to_lowercase();
+    remove_file(exe)?;
+    remove_file(&exe.with_extension("old"))?;
+    remove_file(&exe.with_file_name("Kip-maintenance.exe"))?;
+    for link in links {
+        if link_target(link).is_some_and(same) {
+            remove_file(link)?;
+        }
+    }
+    remove_file(&ini.with_file_name("Kip.pending"))?;
+    if settings {
+        remove_file(ini)?;
+        remove_file(&ini.with_file_name("Kip-games.json"))?;
+    }
+    let _ = fs::remove_dir(exe.parent().unwrap());
+    let _ = fs::remove_dir(ini.parent().unwrap());
+    Ok(())
+}
+fn running(home: &Path) -> Vec<u32> {
+    let prefix = format!("{}\\", home.to_string_lossy().to_lowercase());
+    let mut out = vec![];
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return out;
+        }
+        let mut e: PROCESSENTRY32W = zeroed();
+        e.dwSize = std::mem::size_of_val(&e) as u32;
+        let mut more = Process32FirstW(snap, &mut e);
+        while more != 0 {
+            let pid = e.th32ProcessID;
+            if pid != std::process::id() && audio::process(pid).starts_with(&prefix) {
+                out.push(pid);
+            }
+            more = Process32NextW(snap, &mut e);
+        }
+        CloseHandle(snap);
+    }
+    out
+}
+// Ask the player to exit so it can restore Spotify's volume, then stop what is left.
+fn stop_running(home: &Path) {
+    let pids = running(home);
+    if pids.is_empty() {
+        return;
+    }
+    unsafe {
+        let h = FindWindowW(wide("KipSpotifyControlWindow").as_ptr(), nil());
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, &mut pid);
+        if !h.is_null() && pids.contains(&pid) {
+            PostMessageW(h, QUIT, 0, 0);
+            let p = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if !p.is_null() {
+                WaitForSingleObject(p, 3000);
+                CloseHandle(p);
+            }
+        }
+        for pid in running(home) {
+            let p = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
+            if !p.is_null() {
+                TerminateProcess(p, 0);
+                WaitForSingleObject(p, 2000);
+                CloseHandle(p);
+            }
+        }
+    }
+}
+// A running image cannot be deleted, only moved. Clear the install folder now and let
+// a short hidden command delete the moved copy after this process ends.
+fn step_aside(exe: &Path) -> io::Result<PathBuf> {
+    let name = format!("Kip-removed-{}.exe", std::process::id());
+    let moved = std::env::temp_dir().join(&name);
+    if fs::rename(exe, &moved).is_ok() {
+        return Ok(moved);
+    }
+    // TEMP can be on another drive.
+    let moved = exe.parent().unwrap().with_file_name(name);
+    fs::rename(exe, &moved)?;
+    Ok(moved)
+}
+fn delete_later(path: &Path) {
+    use std::os::windows::process::CommandExt;
+    let _ = Command::new("cmd.exe")
+        .raw_arg("/d /c ping -n 4 127.0.0.1 >nul & del /q \"%KIP_REMOVED%\"")
+        .env("KIP_REMOVED", path)
+        .current_dir(std::env::temp_dir())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+fn remove_all(settings: bool) -> io::Result<()> {
+    let exe = target();
+    let me = std::env::current_exe()?;
+    let links = [
+        shell_dir(CSIDL_PROGRAMS)?.join("Kip.lnk"),
+        shell_dir(CSIDL_STARTUP)?.join("Kip Player.lnk"),
+    ];
+    stop_running(&home());
+    let own = me.to_string_lossy().to_lowercase() == exe.to_string_lossy().to_lowercase();
+    let moved = if own { Some(step_aside(&exe)?) } else { None };
+    if let Err(e) = remove_at(&exe, &config(), &links, settings) {
+        // Keep the entry in Windows usable for another attempt.
+        if let Some(moved) = moved {
+            let _ = fs::rename(moved, &exe);
+        }
+        return Err(e);
+    }
+    if let Some(moved) = moved {
+        delete_later(&moved);
+    }
+    unregister_at(APP_KEY)
+}
+pub fn uninstall() -> bool {
+    if std::env::args_os()
+        .nth(1)
+        .is_none_or(|a| a != "--uninstall")
+    {
+        return false;
+    }
+    match fs::read_to_string(config()) {
+        Ok(s) => load(&s),
+        Err(_) => lang::TR.store(true, Relaxed),
+    }
+    let ask = |text: &str, flags: u32| unsafe {
+        MessageBoxW(
+            nil(),
+            wide(text).as_ptr(),
+            wide("Kip").as_ptr(),
+            flags | MB_SETFOREGROUND,
+        )
+    };
+    if ask(
+        pick(
+            "Remove Kip from this computer?",
+            "Kip bu bilgisayardan kaldırılsın mı?",
+        ),
+        MB_YESNO | MB_ICONQUESTION,
+    ) != IDYES
+    {
+        return true;
+    }
+    let settings = match ask(
+        pick(
+            "Also delete your settings and game profiles?",
+            "Ayarların ve oyun profillerin de silinsin mi?",
+        ),
+        MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2,
+    ) {
+        IDYES => true,
+        IDNO => false,
+        _ => return true,
+    };
+    match remove_all(settings) {
+        Ok(()) => {
+            ask(
+                pick("Kip has been removed.", "Kip kaldırıldı."),
+                MB_OK | MB_ICONINFORMATION,
+            );
+        }
+        Err(e) => {
+            ask(
+                &format!(
+                    "{}\n\n{e}",
+                    pick("Could not remove Kip.", "Kip kaldırılamadı.")
+                ),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+    true
+}
+#[cfg(test)]
+fn registered(key: &str, name: &str) -> Option<String> {
+    let mut buf = [0u16; 600];
+    let mut size = 1200;
+    let code = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            wide(key).as_ptr(),
+            wide(name).as_ptr(),
+            RRF_RT_REG_SZ,
+            nil(),
+            buf.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    (code == 0).then(|| String::from_utf16_lossy(&buf[..size as usize / 2 - 1]))
+}
+#[test]
+fn app_registration() {
+    let key = format!(r"Software\Kip-test-{}", std::process::id());
+    let exe = Path::new(r"C:\Some User\Kip\Kip.exe");
+    register_at(&key, exe).unwrap();
+    let name = registered(&key, "DisplayName");
+    let version = registered(&key, "DisplayVersion");
+    let command = registered(&key, "UninstallString");
+    unregister_at(&key).unwrap();
+    assert_eq!(name.as_deref(), Some("Kip"));
+    assert_eq!(version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+    assert_eq!(
+        command.as_deref(),
+        Some(r#""C:\Some User\Kip\Kip.exe" --uninstall"#)
+    );
+    assert_eq!(registered(&key, "DisplayName"), None);
+    unregister_at(&key).unwrap();
+}
+#[test]
+fn removal_keeps_foreign_files() {
+    for settings in [false, true] {
+        let base = std::env::temp_dir().join(format!("Kip-rm-{}-{settings}", std::process::id()));
+        let (home, data) = (base.join("Programs"), base.join("Data"));
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let exe = home.join("Kip.exe");
+        let ini = data.join("Kip.ini");
+        for f in [
+            exe.clone(),
+            home.join("Kip.old"),
+            home.join("Kip-maintenance.exe"),
+            ini.clone(),
+            data.join("Kip-games.json"),
+            data.join("Kip.pending"),
+        ] {
+            fs::write(f, b"x").unwrap();
+        }
+        let links = [base.join("ours.lnk"), base.join("other.lnk")];
+        make_link(&links[0], &exe, "--watch").unwrap();
+        make_link(&links[1], &base.join("Elsewhere/Kip.exe"), "").unwrap();
+        if settings {
+            fs::write(data.join("notes.txt"), b"mine").unwrap();
+        }
+        let target = link_target(&links[0]);
+        let result = remove_at(&exe, &ini, &links, settings);
+        let state = (
+            home.exists(),
+            ini.exists(),
+            data.join("Kip-games.json").exists(),
+            data.join("Kip.pending").exists(),
+            links[0].exists(),
+            links[1].exists(),
+            data.join("notes.txt").exists(),
+        );
+        fs::remove_dir_all(&base).unwrap();
+        result.unwrap();
+        assert_eq!(target, Some(exe));
+        let keep = !settings;
+        assert_eq!(state, (false, keep, keep, false, false, true, settings));
     }
 }
 pub fn startup_arg(spotify: bool, login: bool) -> Option<&'static str> {

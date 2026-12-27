@@ -32,3 +32,7 @@ For CS2, choose the position of Dynamic Island in Settings > Gaming > Game profi
 Kip açılıştan sonra ve her 6 saatte bir GitHub’da yeni sürüm arar. İmzayı ve dosyayı doğruladıktan sonra güncellemeyi bir sonraki açılışta kurar. Ayarlar > Güncellemeler bölümünden otomatik denetimi kapatabilir veya elle denetleyebilirsin.
 
 Kip checks GitHub after launch and every six hours. Verified updates install at the next launch. Use Settings > Updates to turn off automatic checks or check manually.
+
+Kip’i kaldırmak için Windows Ayarlar > Uygulamalar > Yüklü uygulamalar bölümünde Kip’i bul ve Kaldır’ı seç. Ayarlarını saklayabilir veya silebilirsin.
+
+To remove Kip, open Windows Settings > Apps > Installed apps, find Kip and choose Uninstall. You can keep or delete your settings.
