@@ -1,0 +1,34 @@
+Kip  /  Windows 10 & 11 x64
+
+Spotify masaüstü uygulamasını aç, müziği başlat ve Spotify penceresini küçült.
+Kip görünmüyorsa saatin yanındaki simgesine sağ tıkla ve Oynatıcıyı göster seçeneğini kullan.
+Başlangıç seçeneklerini Ayarlar > Sistem bölümünden değiştirebilirsin.
+Spotify ile başlatmayı seçersen Windows oturumu açılınca Kip arka planda Spotify'ı bekler.
+Şarkı sözlerini açtığında şarkı adı ve sanatçı LRCLIB'e gönderilir.
+Akıllı ses kısma varsayılan olarak kapalıdır. Discord'un ses seviyesini kullanır.
+
+Open the Spotify desktop app and minimize it to show Kip. Right-click the tray icon for settings.
+Choose a startup mode under Settings > System. Spotify mode waits in the background after sign-in.
+When you open lyrics, Kip looks up the track and artist on LRCLIB. Smart ducking is off by default.
+
+Kip is an independent desktop controller. It does not ask for a Spotify password.
+
+Spotify Web
+Ayarlar > Sistem bölümünde web algılama varsayılan olarak açıktır. open.spotify.com sekmesi ön plandayken bir şarkı başlat. Kip parçayı algıladıktan sonra başka bir pencereye geç. Tarayıcının Windows medya denetimlerini ve erişilebilirlik bilgilerini paylaşması gerekir. Tarayıcı aynı anda tek medya oturumu sunuyorsa başka bir video bağlantıyı kesebilir. Böyle bir durumda Spotify sekmesine dön ve müziği başlat. Ses seviyesini web oynatıcısından ayarla.
+
+Web detection is on by default under Settings > System. Play a track in the selected open.spotify.com tab, then switch windows after detection. Controls depend on the browser's Windows media and accessibility support. Another video may take over the browser session. Return to Spotify and resume playback to reconnect. Adjust volume in the web player.
+
+Zamanlı sözlerde bir satıra tıklayarak o satırın başına gidebilirsin. Dinamik Ada’da görünen satıra tıklamak o satırı tekrar çalar.
+Ayarlar > Oynatıcı > Monitör bölümünden ekranı seç. Otomatik mod oynatıcının bulunduğu ekranı kullanır.
+Yayıncı modu desteklenen ekran yakalama yöntemlerinde Kip pencerelerini gizler. Yayına başlamadan önce önizlemeyi kontrol et. Ses kaydı etkilenmez.
+
+Click a synced lyric to seek to its start. Click the current line in Dynamic Island to replay it.
+Choose a monitor under Settings > Player. Automatic uses the screen containing the player.
+Streamer mode hides Kip windows from supported screen capture tools. Check your preview before going live. Audio capture is unchanged.
+
+CS2 açıkken Ayarlar > Oyun > Oyun profilleri bölümünden Dinamik Ada’yı skorun sağına veya soluna alabilirsin. Varsayılan seçeneği normal yerleşimi kullanır. Elle eklediğin oyun profili önceliklidir.
+For CS2, choose the position of Dynamic Island in Settings > Gaming > Game profiles. Default keeps your usual layout. A custom game profile takes precedence.
+
+Kip açılıştan sonra ve her 6 saatte bir GitHub’da yeni sürüm arar. İmzayı ve dosyayı doğruladıktan sonra güncellemeyi bir sonraki açılışta kurar. Ayarlar > Güncellemeler bölümünden otomatik denetimi kapatabilir veya elle denetleyebilirsin.
+
+Kip checks GitHub after launch and every six hours. Verified updates install at the next launch. Use Settings > Updates to turn off automatic checks or check manually.

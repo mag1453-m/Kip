@@ -1,0 +1,18 @@
+name: Windows
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Rust for Windows GNU
+        run: rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+      - name: Build
+        run: cargo +stable-x86_64-pc-windows-gnu build --locked --release
+      - name: Test
+        run: cargo +stable-x86_64-pc-windows-gnu test --locked --release -- --test-threads=1

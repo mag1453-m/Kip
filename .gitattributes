@@ -1,0 +1,8 @@
+* -text
+*.ttf binary
+*.sig binary
+*.pub binary
+*.png binary
+*.md text eol=lf
+*.yml text eol=lf
+LICENSE text eol=lf
