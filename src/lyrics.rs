@@ -875,11 +875,12 @@ pub unsafe fn island_line(
     dc: HDC,
     (text, progress): (&str, f32),
     (x, y, w): (i32, i32, i32),
+    font_size: i32,
     color: u32,
     center: bool,
 ) {
     let font = CreateFontW(
-        -14,
+        -font_size,
         0,
         0,
         0,
@@ -906,7 +907,7 @@ pub unsafe fn island_line(
     } else {
         x
     };
-    IntersectClipRect(dc, x, y, x + w, y + 21);
+    IntersectClipRect(dc, x, y, x + w, y + font_size * 3 / 2);
     SetTextColor(dc, color);
     TextOutW(dc, left, y, s.as_ptr(), s.len() as i32 - 1);
     RestoreDC(dc, saved);

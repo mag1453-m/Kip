@@ -79,8 +79,23 @@ static TARGET: AtomicI32 = AtomicI32::new(0);
 pub fn folding() -> bool {
     ISLAND.load(Relaxed) && TARGET.load(Relaxed) == 0 && STEP.load(Relaxed) > 0
 }
+// The player size setting also scales the island, in percent. Beside the game score
+// it keeps its normal size.
+fn zoom() -> i32 {
+    if profiles::game_side() != 0 {
+        100
+    } else {
+        100 + (SIZE.load(Relaxed).clamp(220, 400) - 220) / 4
+    }
+}
+fn z(v: i32) -> i32 {
+    (v * zoom() + 50) / 100
+}
+fn wave() -> bool {
+    audio::LIVE.load(Relaxed)
+}
 fn width() -> i32 {
-    392 + (SIZE.load(Relaxed) - 220) * 2 / 5
+    z(204) * 2
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Rest {
@@ -106,13 +121,17 @@ fn rest(line: bool) -> Rest {
     }
 }
 fn rest_size(k: Rest) -> (i32, i32) {
-    match k {
-        Rest::Title => (212 + (SIZE.load(Relaxed) - 220) / 6, 38),
-        Rest::Lyric => (388, 38),
-        Rest::Cover => (84, 38),
-        Rest::Volume => (240, 38),
-        Rest::Game => (GAME, 30),
-    }
+    let h = z(23) * 2;
+    let w = match k {
+        Rest::Title => 113,
+        Rest::Lyric => 202,
+        Rest::Cover if !wave() => return (h, h),
+        Rest::Cover => 48,
+        Rest::Volume => 125,
+        Rest::Game if !wave() && audio::level().is_none() => return (30, 30),
+        Rest::Game => return (GAME, 30),
+    };
+    (z(w) * 2, h)
 }
 // Slide between resting sizes. Independent of opening, so both can overlap.
 struct Morph {
@@ -170,12 +189,16 @@ pub fn progress() -> f32 {
 fn ease(x: f32) -> f32 {
     1. - (1. - x).powi(3)
 }
-const OPEN_H: i32 = 138;
+const OPEN_H: i32 = 150;
 fn lerp(a: i32, b: i32, t: f32) -> i32 {
     a + ((b - a) as f32 * t).round() as i32
 }
 fn dims(t: f32, (w, h): (i32, i32)) -> (i32, i32, i32) {
-    (lerp(w, width(), t), lerp(h, OPEN_H, t), lerp(h, 60, t))
+    (
+        lerp(w, width(), t),
+        lerp(h, z(OPEN_H), t),
+        lerp(h, z(64), t),
+    )
 }
 fn canvas() -> i32 {
     width() + 16
@@ -297,24 +320,24 @@ pub unsafe fn tick(h: HWND) {
         InvalidateRect(h, nil(), 0);
     }
 }
-// Open layout, in canvas pixels.
-const TEXT_X: i32 = 148;
-const TOP_Y: i32 = 26;
-const SEEK_Y: i32 = 70;
-const ROW_Y: i32 = 104;
+// Open layout, before scaling with `z`.
+const TEXT_X: i32 = 160;
+const TOP_Y: i32 = 29;
+const SEEK_Y: i32 = 78;
+const ROW_Y: i32 = 115;
 fn right() -> i32 {
-    canvas() - 26
+    canvas() - 8 - z(18)
 }
 fn xpos(i: i32) -> i32 {
     match i {
-        1 => TEXT_X + 11,
-        2 => TEXT_X + 47,
-        3 => TEXT_X + 83,
-        6 => TEXT_X + 119,
-        7 => TEXT_X + 147,
-        5 => right() - 7,
-        8 => right() - 35,
-        _ => right() - 65,
+        6 => z(TEXT_X + 9),
+        1 => z(TEXT_X + 42),
+        2 => z(TEXT_X + 77),
+        3 => z(TEXT_X + 112),
+        7 => z(TEXT_X + 145),
+        5 => right() - z(7),
+        8 => right() - z(35),
+        _ => right() - z(65),
     }
 }
 fn at(l: isize) -> (i32, i32) {
@@ -325,29 +348,29 @@ pub fn hit(l: isize) -> i32 {
         return 0;
     }
     let (x, y) = at(l);
-    if (y - TOP_Y).abs() <= 14 && OVER.load(Relaxed) {
+    if (y - z(TOP_Y)).abs() <= z(14) && OVER.load(Relaxed) {
         for i in [5, 8, spotify::BUTTON] {
-            if (x - xpos(i)).abs() <= 14 {
+            if (x - xpos(i)).abs() <= z(14) {
                 return i;
             }
         }
     }
-    if (36..58).contains(&y)
-        && (TEXT_X..xpos(spotify::BUTTON) - 14).contains(&x)
+    if (z(40)..z(64)).contains(&y)
+        && (z(TEXT_X)..xpos(spotify::BUTTON) - z(14)).contains(&x)
         && lyrics_visible()
         && lyrics::island_clickable()
     {
         return 12;
     }
-    if (y - SEEK_Y).abs() <= 9
-        && (TEXT_X - 6..=right() + 6).contains(&x)
+    if (y - z(SEEK_Y)).abs() <= z(9)
+        && (z(TEXT_X) - 6..=right() + 6).contains(&x)
         && MEDIA.lock().unwrap().dur > 0
     {
         return 4;
     }
-    if (y - ROW_Y).abs() <= 20 {
+    if (y - z(ROW_Y)).abs() <= z(20) {
         for (i, reach) in [(1, 18), (2, 18), (3, 18), (6, 14), (7, 14)] {
-            if (x - xpos(i)).abs() < reach {
+            if (x - xpos(i)).abs() < z(reach) {
                 return i;
             }
         }
@@ -355,8 +378,8 @@ pub fn hit(l: isize) -> i32 {
     0
 }
 pub fn seek(l: isize) -> i32 {
-    let len = right() - TEXT_X;
-    let x = (at(l).0 - TEXT_X).clamp(0, len);
+    let len = right() - z(TEXT_X);
+    let x = (at(l).0 - z(TEXT_X)).clamp(0, len);
     let d = MEDIA.lock().unwrap().dur;
     (x as i64 * d / len as i64).min((d - 1).max(0)) as i32
 }
@@ -403,7 +426,7 @@ unsafe fn line(
         let mut metrics: windows_sys::Win32::Foundation::SIZE = zeroed();
         GetTextExtentPoint32W(dc, text.as_ptr(), text.len() as i32 - 1, &mut metrics);
         let saved = SaveDC(dc);
-        IntersectClipRect(dc, x, y, x + w, y + size + 7);
+        IntersectClipRect(dc, x, y, x + w, y + size * 3 / 2);
         SetTextColor(dc, color);
         // Interpolate two stable marquee positions, since the changing clip width
         // would otherwise change the scroll period on every animation frame.
@@ -470,13 +493,14 @@ fn round_edges(
         }
     }
 }
-const COVER: i32 = 110;
+const COVER: i32 = 122;
 const COVER_MIN: i32 = 20;
 unsafe fn meter(dc: HDC, x: i32, y: i32, w: i32, percent: i32, a: f32) {
-    shape(dc, x, y - 3, w, 6, 6, dim(0x3b3b3b, a));
+    let r = z(3);
+    shape(dc, x, y - r, w, 2 * r, 2 * r, dim(0x3b3b3b, a));
     let fill = w * percent.clamp(0, 100) / 100;
     if fill > 0 {
-        shape(dc, x, y - 3, fill, 6, 6, dim(WHITE, a));
+        shape(dc, x, y - r, fill, 2 * r, 2 * r, dim(WHITE, a));
     }
 }
 struct Surface {
@@ -498,6 +522,8 @@ impl Surface {
         let yy = y - n / 2;
         let bits = self.bits.cast::<u8>();
         let mask = self.icons.entry((n, id, active)).or_insert_with(|| {
+            // The sound wave can still be fading out here. Keep it out of the mask.
+            PatBlt(self.dc, xx, yy, n, n, BLACKNESS);
             visuals::icon_at(self.dc, x, y, n, id, WHITE, active);
             GdiFlush();
             let mut alpha = Vec::with_capacity((n * n) as usize);
@@ -541,7 +567,7 @@ impl Surface {
             bmp,
             old,
             bits,
-            album: vec![None; (COVER - COVER_MIN + 1) as usize],
+            album: vec![None; (z(COVER) - COVER_MIN + 1) as usize],
             generation: 0,
             icons: Default::default(),
         })
@@ -597,9 +623,9 @@ pub unsafe fn draw(h: HWND, dst: HDC) {
         let x = (w - cw) / 2;
         let left = (w - bw) / 2;
         let small = COVER_MIN + (bh - 30) * 6 / 8;
-        let size = lerp(small, COVER, t);
-        let ax = lerp(left + (bh - small) / 2, 22, t);
-        let ay = lerp((bh - small) / 2, 14, t);
+        let size = lerp(small, z(COVER), t);
+        let ax = lerp(left + (bh - small) / 2, 8 + z(14), t);
+        let ay = lerp((bh - small) / 2, z(14), t);
         if m.art.len() >= 320 * 320 * 4 && ART.load(Relaxed) {
             let mut info: BITMAPINFO = zeroed();
             info.bmiHeader.biSize = 40;
@@ -679,37 +705,48 @@ pub unsafe fn draw(h: HWND, dst: HDC) {
         let over = OVER.load(Relaxed);
         let level = audio::level();
         let volume = kind == Rest::Volume;
-        let bx = lerp(left + bw - 42, right() - 28, t);
-        let by = lerp(bh / 2, TOP_Y, t);
+        let bx = lerp(left + bw - z(42), right() - z(28), t);
+        let by = lerp(bh / 2, z(TOP_Y), t);
         let shown = (if over { 1. - a } else { 1. })
             * if volume || (kind == Rest::Game && level.is_some()) {
                 t
             } else {
                 1.
             };
-        if shown > 0. {
+        if shown > 0. && wave() {
             for i in 0..6 {
-                let level = if active && !web::active() && audio::LIVE.load(Relaxed) {
+                let level = if active && !web::active() {
                     audio::BARS[i as usize].load(Relaxed) as f32 / 100.
                 } else {
                     0.
                 };
-                let bar = 4 + (level * (14. + 6. * t)).round() as i32;
+                let bar = z(4) + z((level * (15. + 6. * t)).round() as i32);
                 shape(
                     dc,
-                    bx + i * 5,
+                    bx + z(i * 5),
                     by - bar / 2,
-                    3,
+                    z(3),
                     bar,
-                    3,
+                    z(3),
                     dim(accent, (0.8 + level * 0.2) * shown),
                 );
             }
         }
-        let rest_w = bw - 94;
-        let open_w = right() - TEXT_X - if over { 88 } else { 38 };
-        let ty = lerp((bh - 20) / 2, 15, t);
-        let tx = lerp(left + 42, TEXT_X, t);
+        // Text starts after the cover and ends before the wave.
+        let inset = (bh - small) / 2 + small + z(10);
+        let rest_w = bw - inset - z(if wave() { 50 } else { 18 });
+        let open_w = right()
+            - z(TEXT_X)
+            - z(if over {
+                88
+            } else if wave() {
+                38
+            } else {
+                0
+            });
+        let font = z(15);
+        let ty = lerp((bh - font * 7 / 5) / 2, z(16), t);
+        let tx = lerp(left + inset, z(TEXT_X), t);
         let tw = lerp(rest_w, open_w, t);
         if kind == Rest::Title || t > 0. {
             let k = if kind == Rest::Title { fade.max(t) } else { t };
@@ -718,7 +755,7 @@ pub unsafe fn draw(h: HWND, dst: HDC) {
                 title,
                 (tx, ty, tw),
                 (rest_w, open_w),
-                14 + (3. * t).round() as i32,
+                lerp(font, z(18), t),
                 true,
                 dim(WHITE, k),
             );
@@ -728,29 +765,30 @@ pub unsafe fn draw(h: HWND, dst: HDC) {
                 (Rest::Lyric, Some((text, k))) => lyrics::island_line(
                     dc,
                     (text, *k),
-                    (left + 42, ty, rest_w),
+                    (left + inset, ty, rest_w),
+                    font,
                     dim(WHITE, b),
                     true,
                 ),
                 (Rest::Volume, _) => {
                     if let Some(v) = level {
-                        meter(dc, left + 44, bh / 2, bw - 104, v, b);
+                        meter(dc, left + inset, bh / 2, bw - inset - z(62), v, b);
                         label_right(
                             dc,
                             &format!("{v}%"),
-                            left + bw - 14,
-                            ty + 1,
-                            13,
+                            left + bw - z(16),
+                            (bh - z(14) * 7 / 5) / 2,
+                            z(14),
                             dim(WHITE, b),
                         );
                     } else if let Some(text) = audio::notice() {
                         label(
                             dc,
                             &text,
-                            left + 38,
+                            left + inset - z(4),
                             ty,
-                            bw - 52,
-                            14,
+                            bw - inset - z(10),
+                            font,
                             true,
                             dim(WHITE, b),
                             true,
@@ -763,7 +801,7 @@ pub unsafe fn draw(h: HWND, dst: HDC) {
                             dc,
                             &format!("{v}%"),
                             left + bw - 12,
-                            ty + 2,
+                            (bh - 17) / 2,
                             12,
                             dim(WHITE, b),
                         );
@@ -776,38 +814,68 @@ pub unsafe fn draw(h: HWND, dst: HDC) {
             let dy = ((1. - a) * 8.) as i32;
             let soft = dim(0xb3b4a9, a);
             if let Some(v) = level {
-                meter(dc, TEXT_X, 46, open_w - 46, v, a);
-                label_right(dc, &format!("{v}%"), TEXT_X + open_w, 38, 13, dim(WHITE, a));
+                meter(dc, z(TEXT_X), z(51), open_w - z(46), v, a);
+                label_right(
+                    dc,
+                    &format!("{v}%"),
+                    z(TEXT_X) + open_w,
+                    z(42),
+                    z(13),
+                    dim(WHITE, a),
+                );
             } else if let Some(text) = audio::notice() {
-                label(dc, &text, TEXT_X, 37, open_w, 14, false, soft, false);
+                label(
+                    dc,
+                    &text,
+                    z(TEXT_X),
+                    z(41),
+                    open_w,
+                    z(14),
+                    false,
+                    soft,
+                    false,
+                );
             } else if hot == 8 && lyrics_visible() && sung.is_none() {
                 label(
                     dc,
                     lyrics::island_note(),
-                    TEXT_X,
-                    37,
+                    z(TEXT_X),
+                    z(41),
                     open_w,
-                    14,
+                    z(14),
                     false,
                     soft,
                     false,
                 );
             } else if let Some((text, k)) = &sung {
-                lyrics::island_line(dc, (text, *k), (TEXT_X, 37, open_w), dim(accent, a), false);
+                lyrics::island_line(
+                    dc,
+                    (text, *k),
+                    (z(TEXT_X), z(41), open_w),
+                    z(14),
+                    dim(accent, a),
+                    false,
+                );
             } else {
                 line(
                     dc,
                     artist,
-                    (TEXT_X, 37, open_w),
+                    (z(TEXT_X), z(41), open_w),
                     (open_w, open_w),
-                    14,
+                    z(14),
                     false,
                     soft,
                 );
             }
             if over {
                 if a > 0.5 {
-                    spotify::logo(dc, xpos(spotify::BUTTON), TOP_Y, hot == spotify::BUTTON);
+                    spotify::logo(
+                        dc,
+                        xpos(spotify::BUTTON),
+                        z(TOP_Y),
+                        z(10),
+                        hot == spotify::BUTTON,
+                    );
                 }
                 let on = lyrics_visible();
                 let color = if on {
@@ -817,9 +885,9 @@ pub unsafe fn draw(h: HWND, dst: HDC) {
                 } else {
                     0xb0b0b0
                 };
-                f.icon(xpos(8), TOP_Y, 18, 8, dim(color, a), on);
+                f.icon(xpos(8), z(TOP_Y), z(18), 8, dim(color, a), on);
                 let color = if hot == 5 { WHITE } else { 0xb0b0b0 };
-                f.icon(xpos(5), TOP_Y, 16, 5, dim(color, a), false);
+                f.icon(xpos(5), z(TOP_Y), z(16), 5, dim(color, a), false);
             }
             let drag = DRAG.load(Relaxed);
             let ms = if drag >= 0 {
@@ -827,29 +895,38 @@ pub unsafe fn draw(h: HWND, dst: HDC) {
             } else {
                 m.playhead_ms()
             };
-            let len = right() - TEXT_X;
-            let y = SEEK_Y + dy;
+            let len = right() - z(TEXT_X);
+            let y = z(SEEK_Y) + dy;
             let hover = hot == 4 || drag >= 0;
-            shape(dc, TEXT_X, y - 2, len, 4, 4, dim(0x3b3b3b, a));
+            let (r, knob) = (z(2), z(6));
+            shape(dc, z(TEXT_X), y - r, len, 2 * r, 2 * r, dim(0x3b3b3b, a));
             if m.dur > 0 {
                 let dx = (ms * len as i64 / (m.dur * 1000)).clamp(0, len as i64) as i32;
                 if dx > 0 {
                     let color = if hover { accent } else { 0xededed };
-                    shape(dc, TEXT_X, y - 2, dx, 4, 4, dim(color, a));
+                    shape(dc, z(TEXT_X), y - r, dx, 2 * r, 2 * r, dim(color, a));
                 }
                 if hover {
-                    shape(dc, TEXT_X + dx - 6, y - 6, 12, 12, 12, dim(WHITE, a));
+                    shape(
+                        dc,
+                        z(TEXT_X) + dx - knob,
+                        y - knob,
+                        2 * knob,
+                        2 * knob,
+                        2 * knob,
+                        dim(WHITE, a),
+                    );
                 }
             }
             label_right(
                 dc,
                 &clock(ms / 1000, m.dur),
                 right(),
-                ROW_Y + dy - 9,
-                12,
+                z(ROW_Y) + dy - z(9),
+                z(12),
                 soft,
             );
-            for i in [1, 2, 3, 6, 7] {
+            for i in [6, 1, 2, 3, 7] {
                 let state = match i {
                     6 => lyrics::SHUFFLE.load(Relaxed),
                     7 => lyrics::REPEAT.load(Relaxed),
@@ -865,20 +942,28 @@ pub unsafe fn draw(h: HWND, dst: HDC) {
                     0x9ea093
                 };
                 let size = match i {
-                    2 => 30,
-                    1 | 3 => 22,
-                    _ => 18,
+                    2 => z(32),
+                    1 | 3 => z(23),
+                    _ => z(18),
                 } + if i == hot { 2 } else { 0 };
                 f.icon(
                     xpos(i),
-                    ROW_Y + dy,
+                    z(ROW_Y) + dy,
                     size,
                     if i == 2 { 12 } else { i },
                     dim(color, a),
                     if i == 2 { active } else { state == 1 },
                 );
                 if state > 0 {
-                    shape(dc, xpos(i) - 2, ROW_Y + dy + 13, 4, 4, 4, dim(accent, a));
+                    shape(
+                        dc,
+                        xpos(i) - r,
+                        z(ROW_Y) + dy + z(13),
+                        2 * r,
+                        2 * r,
+                        2 * r,
+                        dim(accent, a),
+                    );
                 }
             }
         }
@@ -886,8 +971,21 @@ pub unsafe fn draw(h: HWND, dst: HDC) {
         drop(guard);
         GdiFlush();
         let pixels = std::slice::from_raw_parts_mut(bits as *mut [u8; 4], (w * 228) as usize);
-        let r = 8. + (38 - bh) as f32 / 4.;
-        round_edges(pixels, w, ax, ay, size, size, r + (18. - r) * t, false);
+        let r = if bh < 38 {
+            8. + (38 - bh) as f32 / 4.
+        } else {
+            small as f32 * 0.31
+        };
+        round_edges(
+            pixels,
+            w,
+            ax,
+            ay,
+            size,
+            size,
+            r + (z(20) as f32 - r) * t,
+            false,
+        );
         round_edges(pixels, w, x, 0, cw, ch, d as f32 / 2., true);
         let blend = BLENDFUNCTION {
             BlendOp: 0,
@@ -979,8 +1077,8 @@ fn sizes() {
         assert!(rest_size(Rest::Lyric).0 <= width());
         let open = dims(1., rest_size(Rest::Title));
         assert!(open.0 < canvas());
-        assert_eq!(open.1, OPEN_H);
-        assert!(xpos(7) + 14 + 60 < right());
+        assert_eq!(open.1, z(OPEN_H));
+        assert!(xpos(7) + z(14) + z(70) < right());
     }
 }
 
@@ -1006,7 +1104,8 @@ pub fn sample_art() -> Vec<u8> {
 #[ignore]
 fn duet_render() {
     unsafe {
-        SIZE.store(220, Relaxed);
+        let size = std::env::var("KIP_SIZE").map_or(220, |v| v.parse().unwrap());
+        SIZE.store(size, Relaxed);
         let island = ISLAND.swap(true, Relaxed);
         let art = sample_art();
         let previous = std::mem::replace(
@@ -1041,29 +1140,33 @@ fn duet_render() {
         assert!(!bmp.is_null());
         let old = SelectObject(dc, bmp);
         let long = "Çok Uzun Bir Şarkı Adı Böyle Görünür";
-        for (name, title, view, step, over, notice) in [
-            ("rest", "Son Vapur", 0, 0, false, -1),
-            ("long", long, 0, 0, false, -1),
-            ("lyric", "Son Vapur", 1, 0, false, -1),
-            ("cover", "Son Vapur", 2, 0, false, -1),
-            ("volume", "Son Vapur", 0, 0, false, 64),
-            ("notice", "Son Vapur", 0, 0, false, -3),
-            ("mid", "Son Vapur", 0, 500, true, -1),
-            ("open", "Son Vapur", 0, STEPS, false, -1),
-            ("hover", long, 0, STEPS, true, -1),
-            ("openlyric", "Son Vapur", 1, STEPS, true, -1),
-            ("openvolume", "Son Vapur", 0, STEPS, true, 64),
+        for (name, title, view, step, over, notice, wave) in [
+            ("rest", "Son Vapur", 0, 0, false, -1, true),
+            ("long", long, 0, 0, false, -1, true),
+            ("lyric", "Son Vapur", 1, 0, false, -1, true),
+            ("cover", "Son Vapur", 2, 0, false, -1, true),
+            ("volume", "Son Vapur", 0, 0, false, 64, true),
+            ("notice", "Son Vapur", 0, 0, false, -3, true),
+            ("mid", "Son Vapur", 0, 500, true, -1, true),
+            ("open", "Son Vapur", 0, STEPS, false, -1, true),
+            ("hover", long, 0, STEPS, true, -1, true),
+            ("openlyric", "Son Vapur", 1, STEPS, true, -1, true),
+            ("openvolume", "Son Vapur", 0, STEPS, true, 64, true),
+            ("nowave", long, 0, 0, false, -1, false),
+            ("nowavecover", "Son Vapur", 2, 0, false, -1, false),
+            ("nowaveopen", long, 0, STEPS, false, -1, false),
         ] {
             *NOW.lock().unwrap() = Some((title.into(), "Deniz Ay".into(), true));
             VIEW.store(view, Relaxed);
             STEP.store(step, Relaxed);
             OVER.store(over, Relaxed);
             audio::NOTICE.store(notice, Relaxed);
+            audio::LIVE.store(wave, Relaxed);
             draw(nil(), dc);
             GdiFlush();
             let bytes = std::slice::from_raw_parts(bits as *const u8, (w * 228 * 4) as usize);
             if let Ok(dir) = std::env::var("KIP_PREVIEW") {
-                std::fs::write(format!("{dir}/island-{name}.bgra"), bytes).unwrap();
+                std::fs::write(format!("{dir}/island{size}-{name}.bgra"), bytes).unwrap();
             }
             assert!(bytes.iter().filter(|x| **x > 170).count() > 100, "{name}");
         }
@@ -1078,6 +1181,7 @@ fn duet_render() {
         STEP.store(0, Relaxed);
         OVER.store(false, Relaxed);
         audio::NOTICE.store(-1, Relaxed);
+        audio::LIVE.store(true, Relaxed);
     }
 }
 #[test]
@@ -1090,24 +1194,79 @@ fn open_targets() {
         SIZE.store(size, Relaxed);
         let point = |x: i32, y: i32| ((y << 16) | x) as isize;
         for i in [5, 8, spotify::BUTTON] {
-            assert_eq!(hit(point(xpos(i), TOP_Y)), i);
+            assert_eq!(hit(point(xpos(i), z(TOP_Y))), i);
         }
         for i in [1, 2, 3, 6, 7] {
-            assert_eq!(hit(point(xpos(i), ROW_Y)), i);
+            assert_eq!(hit(point(xpos(i), z(ROW_Y))), i);
         }
-        assert_eq!(hit(point(TEXT_X + 40, SEEK_Y)), 4);
-        assert_eq!(seek(point(TEXT_X, SEEK_Y)), 0);
-        assert_eq!(seek(point((TEXT_X + right()) / 2, SEEK_Y)), 50);
-        assert_eq!(seek(point(right(), SEEK_Y)), 99);
+        assert_eq!(hit(point(z(TEXT_X) + 40, z(SEEK_Y))), 4);
+        assert_eq!(seek(point(z(TEXT_X), z(SEEK_Y))), 0);
+        assert_eq!(seek(point((z(TEXT_X) + right() + 1) / 2, z(SEEK_Y))), 50);
+        assert_eq!(seek(point(right(), z(SEEK_Y))), 99);
     }
     OVER.store(false, Relaxed);
-    assert_eq!(hit(((TOP_Y << 16) | xpos(5)) as isize), 0);
+    assert_eq!(hit(((z(TOP_Y) << 16) | xpos(5)) as isize), 0);
     STEP.store(0, Relaxed);
-    assert_eq!(hit(((ROW_Y << 16) | xpos(2)) as isize), 0);
+    assert_eq!(hit(((z(ROW_Y) << 16) | xpos(2)) as isize), 0);
     MEDIA.lock().unwrap().dur = old;
     STEP.store(step, Relaxed);
     ISLAND.store(island, Relaxed);
     OVER.store(over, Relaxed);
+}
+#[test]
+fn icons_ignore_what_is_behind_them() {
+    unsafe {
+        let screen = GetDC(nil());
+        let icon = |behind: bool| {
+            let mut f = Surface::create(screen, 60).unwrap();
+            PatBlt(f.dc, 0, 0, 60, 228, BLACKNESS);
+            if behind {
+                shape(f.dc, 28, 20, 3, 20, 3, WHITE);
+            }
+            f.icon(30, 30, 18, 8, WHITE, false);
+            GdiFlush();
+            std::slice::from_raw_parts(f.bits as *const u8, 60 * 228 * 4)
+                .chunks(4)
+                .enumerate()
+                .filter(|(i, _)| (21..39).contains(&(i % 60)) && (21..39).contains(&(i / 60)))
+                .map(|(_, p)| p[0])
+                .collect::<Vec<_>>()
+        };
+        let clean = icon(false);
+        assert!(clean.iter().any(|v| *v > 100));
+        assert!(icon(true) == clean);
+        ReleaseDC(nil(), screen);
+    }
+}
+#[test]
+fn island_follows_the_size_setting() {
+    let old = SIZE.load(Relaxed);
+    let mut last = (0, 0);
+    for n in [220, 280, 340, 400] {
+        SIZE.store(n, Relaxed);
+        let (rest, open) = (rest_size(Rest::Title), dims(1., rest_size(Rest::Title)));
+        assert!(rest.1 >= 44 && rest.1 > last.0 && open.1 > last.1 && open.1 <= 228);
+        assert_eq!(rest_size(Rest::Game).1, 30);
+        last = (rest.1, open.1);
+    }
+    SIZE.store(old, Relaxed);
+}
+#[test]
+fn hidden_wave_leaves_no_gap() {
+    let old = audio::LIVE.swap(true, Relaxed);
+    let with = rest_size(Rest::Cover);
+    audio::LIVE.store(false, Relaxed);
+    let without = rest_size(Rest::Cover);
+    assert!(without.0 == without.1 && without.0 < with.0);
+    audio::LIVE.store(old, Relaxed);
+}
+#[test]
+fn shuffle_and_repeat_surround_playback() {
+    assert!([6, 1, 2, 3, 7].windows(2).all(|w| xpos(w[0]) < xpos(w[1])));
+    for n in [220, 280, 340, 400] {
+        let x = |i| button(n, i).0;
+        assert!([6, 1, 2, 3, 7, 8].windows(2).all(|w| x(w[0]) < x(w[1])));
+    }
 }
 #[test]
 #[ignore]
@@ -1217,7 +1376,7 @@ fn layered_hover_cycles() {
         // The resting island must also reach its new size when the content changes.
         TARGET.store(0, Relaxed);
         STEP.store(0, Relaxed);
-        for (view, size) in [(2, 84), (0, rest_size(Rest::Title).0)] {
+        for (view, size) in [(2, rest_size(Rest::Cover)), (0, rest_size(Rest::Title))] {
             VIEW.store(view, Relaxed);
             draw(h, dc);
             assert!(morphing());
@@ -1233,7 +1392,7 @@ fn layered_hover_cycles() {
                 }
                 assert!(start.elapsed().as_secs() < 3);
             }
-            assert_eq!(settle((size, 38), true), (size, 38, 1.));
+            assert_eq!(settle(size, true), (size.0, size.1, 1.));
         }
         println!("Layered window: 12 transitions, {frames} frames, slowest {worst} ms");
         ReleaseDC(h, dc);

@@ -168,7 +168,7 @@ fn layout() -> Layout {
         &[
             (100, pick("Show Dynamic Island", "Dinamik Ada’yı göster")),
             (107, pick("Grow on track change", "Şarkı değişince büyüsün")),
-            (106, pick("Sound wave", "Ses dalgası")),
+            (106, pick("Show sound wave", "Ses dalgasını göster")),
             (
                 116,
                 pick(
@@ -357,7 +357,8 @@ unsafe fn tiles(dc: HDC, y: i32, hot: i32) {
         let fill = if hover { 0x57503f } else { 0x4d4936 };
         shape(dc, x, y + 4, TILE_W, TILE_H, 24, fill);
         // A small island, drawn like the real one.
-        let w = [96, 124, 54][i];
+        let wave = audio::LIVE.load(Relaxed);
+        let w = [96, 124, if wave { 54 } else { 24 }][i];
         let left = x + (TILE_W - w) / 2;
         let top = y + 14;
         shape(dc, left, top, w, 24, 24, 0x0b0b0a);
@@ -402,7 +403,8 @@ unsafe fn tiles(dc: HDC, y: i32, hot: i32) {
                 DI_NORMAL,
             );
         }
-        if i == 2 {
+        if i == 2 && !wave {
+        } else if i == 2 {
             for (k, h) in [5, 11, 14, 8].iter().enumerate() {
                 shape(
                     dc,

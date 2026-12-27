@@ -56,17 +56,37 @@ unsafe fn window() -> HWND {
     EnumWindows(Some(find), 0);
     WINDOW.load(Relaxed) as HWND
 }
-pub unsafe fn logo(dc: HDC, x: i32, y: i32, hot: bool) {
+pub unsafe fn logo(dc: HDC, x: i32, y: i32, r: i32, hot: bool) {
     if web::active() {
-        label(dc, "\u{e774}", x - 13, y - 11, 26, 19, true, 0x60d71e, true);
+        label(
+            dc,
+            "\u{e774}",
+            x - r - 3,
+            y - r * 11 / 10,
+            2 * r + 6,
+            r * 19 / 10,
+            true,
+            0x60d71e,
+            true,
+        );
         return;
     }
     let icon = LOGO.load(Relaxed) as HICON;
-    let r = if hot { 11 } else { 10 };
+    let r = r + hot as i32;
     if !icon.is_null() {
         DrawIconEx(dc, x - r, y - r, icon, 2 * r, 2 * r, 0, nil(), DI_NORMAL);
     } else {
-        label(dc, "↗", x - 11, y - 12, 22, 19, true, 0x54d71e, true);
+        label(
+            dc,
+            "↗",
+            x - r - 1,
+            y - r * 12 / 10,
+            2 * r + 2,
+            r * 19 / 10,
+            true,
+            0x54d71e,
+            true,
+        );
     }
 }
 pub unsafe fn open() {

@@ -799,7 +799,7 @@ unsafe fn paint(h: HWND) {
         SelectObject(layer, GetStockObject(NULL_PEN));
         SetBkMode(layer, TRANSPARENT as i32);
         BitBlt(layer, 0, 0, n, 42, dc, 0, 0, SRCCOPY);
-        spotify::logo(layer, 21, 21, hot == spotify::BUTTON);
+        spotify::logo(layer, 21, 21, 10, hot == spotify::BUTTON);
         let contrast = visuals::contrast(layer, n - 19, 19);
         let size = if hot == 5 { 21 } else { 18 };
         visuals::icon_at(layer, n - 19, 19, size, 5, contrast, false);
@@ -983,12 +983,12 @@ fn button(n: i32, i: i32) -> (i32, i32) {
     let wide = 33 + (n - 220) * 11 / 180;
     let near = 26 + (n - 220) * 8 / 180;
     let x = match i {
-        1 => 0,
-        2 => wide,
-        3 => 2 * wide,
-        6 => 3 * wide + 2,
-        7 => 3 * wide + 2 + near,
-        _ => 3 * wide + 2 + 2 * near,
+        6 => 0,
+        1 => near + 2,
+        2 => near + 2 + wide,
+        3 => near + 2 + 2 * wide,
+        7 => 2 * near + 4 + 2 * wide,
+        _ => 3 * near + 4 + 2 * wide,
     };
     (margin(n) + 10 + x, n - (n - cover_height(n)) * 23 / 100)
 }
