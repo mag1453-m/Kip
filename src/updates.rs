@@ -5,7 +5,7 @@ use windows_sys::Win32::{Networking::WinHttp::*, Security::Cryptography::*};
 pub static ENABLED: AtomicBool = AtomicBool::new(true);
 static STATE: AtomicI32 = AtomicI32::new(0);
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const BASE: &str = "/mag1453-m/Kip-Releases/releases";
+const BASE: &str = "/mag1453-m/Kip/releases";
 const MAX: usize = 16 * 1024 * 1024;
 struct Handle(*mut c_void);
 impl Drop for Handle {
@@ -198,10 +198,7 @@ fn check(manual: bool) -> Result<i32, ()> {
     if !manual && !ENABLED.load(Relaxed) {
         return Ok(0);
     }
-    let tmp = path().with_extension("part");
-    fs::write(&tmp, data)
-        .and_then(|_| fs::rename(tmp, path()))
-        .map_err(|_| ())?;
+    install::replace_file(&path(), &data, 0).map_err(|_| ())?;
     Ok(3)
 }
 pub fn run(manual: bool) {
@@ -247,7 +244,16 @@ fn pending() -> Option<Vec<u8>> {
     if fs::metadata(&p).ok()?.len() > MAX as u64 + 512 {
         return None;
     }
-    let data = fs::read(p).ok()?;
+    use std::io::Read;
+    let mut data = Vec::new();
+    fs::File::open(p)
+        .ok()?
+        .take(MAX as u64 + 513)
+        .read_to_end(&mut data)
+        .ok()?;
+    if data.len() > MAX + 512 {
+        return None;
+    }
     unpack(&data)?;
     Some(data)
 }
@@ -268,14 +274,9 @@ pub fn before_start() -> bool {
             app.arg(flag);
         }
         if let Some(data) = pending() {
-            let tmp = exe.with_extension("update");
-            if fs::write(&tmp, unpack(&data).unwrap()).is_ok() {
-                for _ in 0..50 {
-                    if fs::rename(&tmp, &exe).is_ok() {
-                        let _ = fs::remove_file(path());
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
+            if let Some(bytes) = unpack(&data) {
+                if install::replace_file(&exe, bytes, 49).is_ok() {
+                    let _ = fs::remove_file(path());
                 }
             }
         }
@@ -300,7 +301,7 @@ pub fn before_start() -> bool {
             let _ = fs::remove_file(path());
             return false;
         }
-        if fs::copy(&exe, &helper).is_ok() {
+        if install::replace_binary(&exe, &helper).is_ok() {
             return Command::new(helper)
                 .arg("--finish")
                 .arg(arg)

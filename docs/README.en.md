@@ -1,6 +1,6 @@
 # Kip
 
-[Türkçe](../README.md) · [Download for Windows x64](https://github.com/mag1453-m/Kip-Releases/releases/latest/download/Kip.exe) · [Report a bug](https://github.com/mag1453-m/Kip-Releases/issues)
+[Türkçe](../README.md) · [Download for Windows x64](https://github.com/mag1453-m/Kip/releases/latest/download/Kip.exe) · [Report a bug](https://github.com/mag1453-m/Kip/issues)
 
 Kip is a native Rust mini player for controlling Spotify while you play a game or use another app. Spotify handles playback. Kip uses Windows media controls.
 

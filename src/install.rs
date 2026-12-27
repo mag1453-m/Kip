@@ -112,9 +112,7 @@ pub fn install_at(
     }
     fs::create_dir_all(ini.parent().unwrap())?;
     if source != exe {
-        let pending = exe.with_extension("new");
-        fs::copy(source, &pending)?;
-        fs::rename(pending, exe)?;
+        replace_binary(source, exe)?;
     }
     make_link(menu, exe, "")?;
     set_link(
@@ -224,13 +222,43 @@ pub fn load(s: &str) {
     ART.store(lines.next() != Some("false"), Relaxed);
     EXPAND.store(lines.next() != Some("false"), Relaxed);
 }
-fn replace_binary(source: &Path, exe: &Path) -> io::Result<()> {
-    let pending = exe.with_extension(format!("{}.new", std::process::id()));
-    let result = fs::copy(source, &pending).and_then(|_| fs::rename(&pending, exe));
+// Stage into a newly created sibling. Never truncate an existing staging path.
+pub fn replace_file(dst: &Path, bytes: &[u8], retries: u32) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+    let temp = dst.with_extension(format!(
+        "{}.{}.tmp",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let mut out = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .share_mode(0)
+        .open(&temp)?;
+    let written = out.write_all(bytes).and_then(|_| out.sync_all());
+    drop(out);
+    let result = written.and_then(|_| {
+        for i in 0..=retries {
+            match fs::rename(&temp, dst) {
+                Err(e) if i < retries && matches!(e.raw_os_error(), Some(5 | 32)) => {
+                    std::thread::sleep(Duration::from_millis(100))
+                }
+                other => return other,
+            }
+        }
+        unreachable!()
+    });
     if result.is_err() {
-        let _ = fs::remove_file(pending);
+        let _ = fs::remove_file(&temp);
     }
     result
+}
+pub fn replace_binary(source: &Path, exe: &Path) -> io::Result<()> {
+    replace_file(exe, &fs::read(source)?, 0)
 }
 #[test]
 fn replace_only_binary() {

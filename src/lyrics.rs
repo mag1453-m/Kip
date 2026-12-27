@@ -165,13 +165,20 @@ fn parse(body: &[u8], title: &str, duration: i64) -> Result<Lines, ()> {
             if let Some((tag, line)) = raw.strip_prefix('[').and_then(|x| x.split_once(']')) {
                 if let Some((min, sec)) = tag.split_once(':') {
                     if let (Ok(m), Ok(s)) = (min.parse::<f64>(), sec.parse::<f64>()) {
-                        if !line.trim().is_empty() {
-                            lines.push((((60. * m + s) * 1000.) as i64, line.trim().to_owned()));
+                        let ms = (60. * m + s) * 1000.;
+                        if (0.0..=i32::MAX as f64 - 10.).contains(&ms)
+                            && (0.0..60.).contains(&s)
+                            && m >= 0.
+                            && !line.trim().is_empty()
+                            && line.len() <= 4096
+                        {
+                            lines.push((ms as i64, line.trim().to_owned()));
                         }
                     }
                 }
             }
         }
+        lines.sort_by_key(|l| l.0);
         let sync = !lines.is_empty();
         if !sync {
             lines = item["plainLyrics"]
@@ -179,7 +186,7 @@ fn parse(body: &[u8], title: &str, duration: i64) -> Result<Lines, ()> {
                 .unwrap_or("")
                 .lines()
                 .take(2000)
-                .filter(|x| !x.trim().is_empty())
+                .filter(|x| x.len() <= 4096 && !x.trim().is_empty())
                 .map(|x| (-1, x.to_owned()))
                 .collect();
         }
@@ -575,6 +582,12 @@ mod tests {
         let json=br#"[{"trackName":"demo","duration":120,"syncedLyrics":"[00:01.25] first\n[00:03.20] second"}]"#;
         assert_eq!(parse(json, "demo", 120).unwrap()[1].0, 3200);
         assert!(parse(json, "demo", 250).unwrap().is_empty());
+    }
+    #[test]
+    fn invalid_times_are_ignored() {
+        let json=br#"[{"trackName":"demo","duration":120,"syncedLyrics":"[00:NaN] bad\n[inf:00] bad\n[-1:01] bad\n[00:04] later\n[00:01.25] first"}]"#;
+        let rows = parse(json, "demo", 120).unwrap();
+        assert_eq!(rows, vec![(1250, "first".into()), (4000, "later".into())]);
     }
     #[test]
     fn plain() {

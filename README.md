@@ -1,6 +1,6 @@
 # Kip
 
-[English](docs/README.en.md) · [Windows x64 indir](https://github.com/mag1453-m/Kip-Releases/releases/latest/download/Kip.exe) · [Sürümler](https://github.com/mag1453-m/Kip-Releases/releases) · [Hata bildir](https://github.com/mag1453-m/Kip-Releases/issues)
+[English](docs/README.en.md) · [Windows x64 indir](https://github.com/mag1453-m/Kip/releases/latest/download/Kip.exe) · [Sürümler](https://github.com/mag1453-m/Kip/releases) · [Hata bildir](https://github.com/mag1453-m/Kip/issues)
 
 Kip, Spotify’ı oyun veya uygulama değiştirmeden kontrol etmek için Rust ile yazılmış bir Windows mini oynatıcısıdır. Müziği Spotify çalar. Kip, Windows’un medya denetimlerini kullanır.
 
@@ -8,7 +8,7 @@ Kip, Spotify’ı oyun veya uygulama değiştirmeden kontrol etmek için Rust il
 
 ## Kurulum
 
-1. Windows 10 veya 11 x64 bilgisayarında [Kip.exe](https://github.com/mag1453-m/Kip-Releases/releases/latest/download/Kip.exe) dosyasını aç.
+1. Windows 10 veya 11 x64 bilgisayarında [Kip.exe](https://github.com/mag1453-m/Kip/releases/latest/download/Kip.exe) dosyasını aç.
 2. İlk kurulumda oynatıcı görünümünü ve başlatma tercihlerini seç.
 3. Spotify’da bir şarkı aç. Dinamik Ada’yı genişletmek için imleci üzerine getir.
 
@@ -45,8 +45,8 @@ Penceredeki × düğmesi Kip’i sistem tepsisine gönderir. Saatin yanındaki K
 Windows x64, Rustup ve GNU hedefi için MinGW-w64 araçları gerekir. Test edilen Rust sürümü 1.100.1.
 
 ```powershell
-git clone https://github.com/mag1453-m/Kip-Releases.git
-Set-Location Kip-Releases
+git clone https://github.com/mag1453-m/Kip.git
+Set-Location Kip
 rustup toolchain install stable-x86_64-pc-windows-gnu
 cargo +stable-x86_64-pc-windows-gnu build --locked --release
 cargo +stable-x86_64-pc-windows-gnu test --locked --release -- --test-threads=1
