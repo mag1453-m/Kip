@@ -3,22 +3,19 @@ use std::{env, fmt::Write, fs, path::PathBuf};
 fn inside(x: f64, y: f64, cx: f64, cy: f64, r: f64) -> bool {
     (x - cx).powi(2) + (y - cy).powi(2) <= r * r
 }
-// Design grid is 100 x 100. Hint the equalizer to whole pixels at tray size.
-fn green(x: f64, y: f64, small: bool) -> bool {
-    if !inside(x, y, x.clamp(28.5, 71.5), 50., 18.5) {
-        return true;
-    }
-    if inside(x, y, 29., 50., 11.5) {
-        return true;
-    }
-    let bars = if small {
-        [(46.875, 12.5), (59.375, 25.), (71.875, 18.75)]
-    } else {
-        [(46., 15.), (58., 24.), (70., 18.)]
+// Design grid is 100 x 100: a sound wave of five bars on a green disc.
+fn green(x: f64, y: f64, n: usize) -> bool {
+    // At tray sizes, bars and gaps land on whole pixels.
+    let (mid, step, r) = match n {
+        16 => (53.125, 12.5, 3.125),
+        20 => (50., 15., 5.),
+        24 => (50., 12.5, 25. / 6.),
+        _ => (50., 14.25, 4.5),
     };
-    let r = if small { 3.4 } else { 3.6 };
-    bars.iter()
-        .any(|&(cx, h)| inside(x, y, cx, y.clamp(62. - h + r, 62. - r), r))
+    ![18., 38., 60., 34., 18.].iter().enumerate().any(|(i, h)| {
+        let cx = mid + (i as f64 - 2.) * step;
+        inside(x, y, cx, y.clamp(50. - h / 2. + r, 50. + h / 2. - r), r)
+    })
 }
 fn dib(n: usize) -> Vec<u8> {
     let mut b = Vec::new();
@@ -47,7 +44,7 @@ fn dib(n: usize) -> Vec<u8> {
                 let y = p((n - 1 - row) * 8 + i / 8);
                 if inside(x, y, 50., 50., 50.) {
                     a += 1;
-                    if green(x, y, n <= 20) {
+                    if green(x, y, n) {
                         g += 1;
                     }
                 }
